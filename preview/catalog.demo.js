@@ -713,6 +713,66 @@ window.PURGE_CATALOG = {
     "chars": 7592,
     "missingPin": [],
     "catalogVersion": 12
+  },
+  "topology": {
+    "available": true,
+    "source": "providers.json",
+    "groups": [
+      {
+        "id": "deepseek",
+        "ref": "group/deepseek",
+        "name": "Deepseek-v4.1-Flash 付费组",
+        "routing": "轮流",
+        "note": "轮流：你每发一条消息，就按列表顺序交给下一个账号；拖胶囊包住其中某几行即可实现只对指定模型注入。",
+        "members": [
+          { "providerId": "codearts", "model": "deepseek-v4.1-flash-1017", "disabled": false, "weight": 1 },
+          { "providerId": "meoo", "model": "deepseek-v4.1-flash-1017", "disabled": true, "weight": 1 },
+          { "providerId": "workbuddy", "model": "deepseek-v4.1-flash", "disabled": false, "weight": 1 },
+          { "providerId": "trae-cn", "model": "deepseek-v4.1-flash-max", "disabled": false, "weight": 1 },
+          { "providerId": "raccoon", "model": "sn-deepseek-v4.1-flash-1017", "disabled": false, "weight": 1 },
+          { "providerId": "loomy", "model": "DeepSeek-V4.1-Flash", "disabled": false, "weight": 1 }
+        ]
+      },
+      {
+        "id": "claude-code",
+        "ref": "group/claude-code",
+        "name": "Claude 主力编码组",
+        "routing": "智能优先",
+        "note": "可只对第三方中转节点吞噬注入，官方直连原样放行。",
+        "members": [
+          { "providerId": "anthropic-direct", "model": "claude-sonnet-4.5", "disabled": false, "weight": 2 },
+          { "providerId": "relay-claude", "model": "claude-sonnet-4.5", "disabled": false, "weight": 1 }
+        ]
+      }
+    ],
+    "providers": [
+      { "id": "codearts", "name": "CodeArts · 体验...", "preset": "codearts", "disabled": false, "models": [{ "id": "deepseek-v4.1-flash-1017", "name": "deepseek-v4.1-flash-1017" }] },
+      { "id": "meoo", "name": "Meoo", "preset": "meoo", "disabled": true, "models": [{ "id": "deepseek-v4.1-flash-1017", "name": "deepseek-v4.1-flash-1017" }] },
+      { "id": "workbuddy", "name": "WorkBuddy · Free", "preset": "workbuddy", "disabled": false, "models": [{ "id": "deepseek-v4.1-flash", "name": "deepseek-v4.1-flash" }] },
+      { "id": "trae-cn", "name": "Trae-cn · Credits", "preset": "trae", "disabled": false, "models": [{ "id": "deepseek-v4.1-flash-max", "name": "deepseek-v4.1-flash-max" }] },
+      { "id": "raccoon", "name": "商汤小浣熊 · Free", "preset": "raccoon", "disabled": false, "models": [{ "id": "sn-deepseek-v4.1-flash-1017", "name": "sn-deepseek-v4.1-flash-1017" }] },
+      { "id": "loomy", "name": "Loomy (讯飞)", "preset": "loomy", "disabled": false, "models": [{ "id": "DeepSeek-V4.1-Flash", "name": "DeepSeek-V4.1-Flash" }] },
+      { "id": "anthropic-direct", "name": "Anthropic 官方直连", "preset": "anthropic", "disabled": false, "models": [{ "id": "claude-sonnet-4.5", "name": "claude-sonnet-4.5" }] },
+      { "id": "relay-claude", "name": "中转池 Claude", "preset": "openai", "disabled": false, "models": [{ "id": "claude-sonnet-4.5", "name": "claude-sonnet-4.5" }] }
+    ]
+  },
+  "routingTrace": {
+    "events": [
+      {
+        "id": "demo-1",
+        "at": 1794561421000,
+        "agent": "claude",
+        "model": "group/deepseek",
+        "groupId": "deepseek",
+        "providerId": "trae-cn",
+        "providerName": "Trae-cn",
+        "action": "skip",
+        "reason": "no-wrapped-node",
+        "mode": "",
+        "persona": "dafeiyu",
+        "chars": 0
+      }
+    ]
   }
 };
 

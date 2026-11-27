@@ -1,0 +1,162 @@
+// lib/routing.mjs 与 page/routing-logic.js 一致性及路由目标匹配测试。
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  decideRequest,
+  extractGroupId,
+  matchProviderTarget,
+  normalizeRouting,
+  sameAgent,
+  stripEffort,
+} from '../lib/routing.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+function loadBrowserLogic() {
+  const code = readFileSync(join(here, '..', 'page', 'routing-logic.js'), 'utf8')
+  const fn = new Function('globalThis', `${code}\nreturn globalThis.PurgeRoutingLogic`)
+  return fn({})
+}
+
+const browserLogic = loadBrowserLogic()
+
+test('stripEffort 剥掉推理档位后缀并保留主模型名', () => {
+  assert.equal(stripEffort('gpt-5.4(high)'), 'gpt-5.4')
+  assert.equal(stripEffort('deepseek-v4.1-flash (max)'), 'deepseek-v4.1-flash')
+  assert.equal(stripEffort('claude-sonnet-4.5'), 'claude-sonnet-4.5')
+  assert.equal(browserLogic.stripEffort('gpt-5.4(high)'), 'gpt-5.4')
+})
+
+test('sameAgent 兼容别名与大小写', () => {
+  assert.equal(sameAgent('Claude Code', 'claude'), true)
+  assert.equal(sameAgent('claude-code', 'claude'), true)
+  assert.equal(sameAgent('codex', 'claude'), false)
+  assert.equal(browserLogic.sameAgent('Claude Code', 'claude'), true)
+})
+
+test('未激活 routing.active 时保持旧版 options.agents 行为', () => {
+  const optsLegacyAll = { mode: 'replace' }
+  assert.equal(decideRequest({ options: optsLegacyAll, agent: 'codex', model: 'group/deepseek' }).action, 'inject')
+
+  const optsRestricted = { mode: 'replace', agents: ['claude'] }
+  assert.equal(decideRequest({ options: optsRestricted, agent: 'claude', model: 'group/deepseek' }).action, 'inject')
+  assert.equal(decideRequest({ options: optsRestricted, agent: 'codex', model: 'group/deepseek' }).action, 'skip')
+})
+
+test('hubInject 包裹总路由时直接 inject', () => {
+  const options = {
+    mode: 'replace',
+    routing: { active: true, hubInject: true, agents: [], targets: [] },
+  }
+  const d = decideRequest({ options, agent: 'codex', model: 'group/deepseek' })
+  assert.equal(d.action, 'inject')
+  assert.equal(d.reason, 'hub-wrapped')
+})
+
+test('routing.active 开启但所有包裹均已剥离时必须 skip，绝不回退成全量注入', () => {
+  const options = {
+    mode: 'replace',
+    routing: { active: true, hubInject: false, agents: [], targets: [] },
+  }
+  const d = decideRequest({ options, agent: 'claude', model: 'group/deepseek' })
+  assert.equal(d.action, 'skip')
+  assert.equal(d.reason, 'no-wrapped-node')
+})
+
+test('路由组中只包裹指定模型：onRequest 返回 defer，middleware 按上游 provider 筛选', () => {
+  const options = {
+    mode: 'replace',
+    routing: {
+      active: true,
+      hubInject: false,
+      agents: [],
+      targets: [
+        {
+          groupId: 'deepseek',
+          providerId: 'trae-cn',
+          providerName: 'Trae-cn',
+          model: 'deepseek-v4.1-flash-max',
+        },
+      ],
+    },
+  }
+  const decision = decideRequest({ options, agent: 'claude', model: 'group/deepseek' })
+  assert.equal(decision.action, 'defer')
+  assert.equal(decision.targets.length, 1)
+
+  const hit = matchProviderTarget(
+    { id: 'trae-cn', name: 'Trae-cn', account: 'acc-1', model: 'deepseek-v4.1-flash-max(high)' },
+    decision.targets,
+  )
+  assert.ok(hit, '命名匹配的路由组成员应命中注入')
+
+  const miss = matchProviderTarget(
+    { id: 'raccoon', name: '商汤小浣熊', account: 'acc-2', model: 'sn-deepseek-v4.1-flash-1017' },
+    decision.targets,
+  )
+  assert.equal(miss, null, '未被包裹的同组兄弟模型应放行')
+})
+
+// Claude Code 接 1M 上下文时 magpie 给的是 group/deepseek[1m]，档位又是 (high)。
+// 旧版 extractGroupId 直接取 group/ 之后的部分，把组名读成 "deepseek[1m]"，
+// 于是组名永远对不上，判定落到 skip / group-not-wrapped —— 页面看着包好了，实际一次都没注入。
+test('组名要剥掉 [1m] 这类别名与 (high) 这类档位后缀', () => {
+  assert.equal(extractGroupId('group/deepseek'), 'deepseek')
+  assert.equal(extractGroupId('group/deepseek[1m]'), 'deepseek')
+  assert.equal(extractGroupId('group/deepseek (high)'), 'deepseek')
+  assert.equal(extractGroupId('group/deepseek[1m] (high)'), 'deepseek')
+  assert.equal(browserLogic.extractGroupId('group/deepseek[1m] (high)'), 'deepseek')
+
+  const options = {
+    mode: 'replace',
+    routing: { active: true, agents: [], targets: [{ groupId: 'deepseek', providerId: 'trae-cn', model: 'deepseek-v4.1-flash-max' }] },
+  }
+  for (const model of ['group/deepseek[1m]', 'group/deepseek (high)', 'group/deepseek[1m] (high)']) {
+    const d = decideRequest({ options, agent: 'claude', model })
+    assert.equal(d.action, 'defer', `${model} 应交给 middleware 按上游筛`)
+    assert.equal(d.groupId, 'deepseek')
+  }
+})
+
+test('网关 lib/routing.mjs 与页面 page/routing-logic.js 逐用例结论一致', () => {
+  const cases = [
+    { options: {}, agent: 'claude', model: 'group/deepseek' },
+    { options: { agents: ['codex'] }, agent: 'claude', model: 'group/deepseek' },
+    { options: { routing: { active: true } }, agent: 'claude', model: 'group/deepseek' },
+    { options: { routing: { active: true, hubInject: true } }, agent: 'codex', model: 'openai/gpt-5.4' },
+    { options: { routing: { active: true, agents: ['claude-code'] } }, agent: 'claude', model: 'group/deepseek' },
+    {
+      options: {
+        routing: {
+          active: true,
+          targets: [{ groupId: 'deepseek', providerId: 'trae-cn', model: 'deepseek-v4.1-flash-max' }],
+        },
+      },
+      agent: 'claude',
+      model: 'group/deepseek',
+    },
+    {
+      options: {
+        routing: {
+          active: true,
+          targets: [{ groupId: 'deepseek', providerId: 'trae-cn', model: 'deepseek-v4.1-flash-max' }],
+        },
+      },
+      agent: 'claude',
+      model: 'group/other',
+    },
+  ]
+
+  for (const c of cases) {
+    const a = decideRequest(c)
+    const b = browserLogic.decideRequest(c)
+    assert.deepEqual(
+      { action: a.action, reason: a.reason, n: a.targets.length },
+      { action: b.action, reason: b.reason, n: b.targets.length },
+    )
+    assert.deepEqual(normalizeRouting(c.options.routing, c.options.agents), browserLogic.normalizeRouting(c.options.routing, c.options.agents))
+  }
+})

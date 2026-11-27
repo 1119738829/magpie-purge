@@ -63,6 +63,28 @@
   let pendingMode = 'replace'
   /** modeMenuOpen 是模式下拉面板是否展开；每次重画都要记住，否则点一下就收。 */
   let modeMenuOpen = false
+  let activeView = 'catalog'
+
+  const SKIN_NAMES = {
+    fish: '奶小蛙',
+    crimson: '绯红',
+    classic: '经典',
+    cyber: '赛博',
+  }
+  const THEME_NAMES = {
+    auto: '跟随宿主',
+    twilight: '暮蓝',
+    dark: '纯暗',
+    light: '浅色',
+  }
+
+  function setView(view) {
+    activeView = view === 'settings' ? 'settings' : 'catalog'
+    const vc = $('view-catalog')
+    const vs = $('view-settings')
+    if (vc) vc.hidden = activeView !== 'catalog'
+    if (vs) vs.hidden = activeView !== 'settings'
+  }
 
   // ---------- 小工具 ----------
 
@@ -878,6 +900,84 @@
     host.replaceChildren(...rows.slice(0, 24).map((r) => el('li', {}, el('strong', { text: r.name }), `：${r.reason}`)))
   }
 
+  function renderSettings() {
+    const rawRouting = options.routing && typeof options.routing === 'object' ? options.routing : {}
+    const norm = globalThis.PurgeRoutingLogic?.normalizeRouting
+      ? globalThis.PurgeRoutingLogic.normalizeRouting(rawRouting, options.agents)
+      : {
+          active: rawRouting.active === true,
+          hubInject: rawRouting.hubInject === true,
+          agents: Array.isArray(rawRouting.agents) ? rawRouting.agents : [],
+          targets: Array.isArray(rawRouting.targets) ? rawRouting.targets : [],
+          skin: typeof rawRouting.skin === 'string' && rawRouting.skin ? rawRouting.skin : 'fish',
+        }
+    const skin = SKIN_NAMES[norm.skin] ? norm.skin : 'fish'
+    const themePref = THEME_NAMES[rawRouting.theme] ? rawRouting.theme : 'auto'
+
+    document.documentElement.setAttribute('data-skin', skin)
+    document.documentElement.setAttribute('data-rt-theme', themePref)
+
+    for (const btn of document.querySelectorAll('[data-skin-val]')) {
+      const on = btn.dataset.skinVal === skin
+      btn.classList.toggle('is-active', on)
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false')
+    }
+    for (const btn of document.querySelectorAll('[data-theme-val]')) {
+      const on = btn.dataset.themeVal === themePref
+      btn.classList.toggle('is-active', on)
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false')
+    }
+
+    const wrapCount = (norm.hubInject ? 1 : 0) + norm.agents.length + norm.targets.length
+    const pill = $('route-summary-pill')
+    if (pill) {
+      if (norm.active && wrapCount > 0) {
+        pill.hidden = false
+        pill.textContent = `路由定向 · ${wrapCount} 项`
+        pill.classList.add('is-active')
+      } else {
+        pill.hidden = true
+        pill.textContent = ''
+        pill.classList.remove('is-active')
+      }
+    }
+
+    const summary = $('rt-settings-summary')
+    if (summary) {
+      if (!norm.active) {
+        summary.textContent = '当前未启用指定路由定向包裹（按主页面人设与模式对全部匹配请求生效）。'
+      } else if (wrapCount === 0) {
+        summary.textContent = '路由定向已开启，但尚未包裹任何节点（当前请求将跳过注入）。'
+      } else {
+        summary.textContent = `已启用指定路由定向注入（共 ${wrapCount} 项）：`
+      }
+    }
+
+    const chipsHost = $('rt-settings-targets')
+    if (chipsHost) {
+      if (norm.active && wrapCount > 0) {
+        const chips = []
+        if (norm.hubInject) chips.push(el('span', { class: 'rt-target-chip', text: 'Magpie 总路由' }))
+        for (const agent of norm.agents) {
+          chips.push(el('span', { class: 'rt-target-chip', text: `Agent: ${agent}` }))
+        }
+        for (const t of norm.targets) {
+          const prov = t.providerName || t.providerId || t.account || '指定供应商'
+          const label = t.model ? `${prov} / ${t.model}` : prov
+          chips.push(el('span', { class: 'rt-target-chip', text: label }))
+        }
+        chipsHost.hidden = false
+        chipsHost.replaceChildren(...chips)
+      } else {
+        chipsHost.hidden = true
+        chipsHost.replaceChildren()
+      }
+    }
+
+    const clearBtn = $('rt-btn-clear-routing')
+    if (clearBtn) clearBtn.disabled = !(norm.active || wrapCount > 0)
+  }
+
   function render() {
     if (!catalog) {
       $('count').textContent = '没有快照'
@@ -899,6 +999,7 @@
     const picked = Boolean(findEntry(selected))
     $('modal').hidden = !picked
     renderRejects()
+    renderSettings()
   }
 
   /** MODES 是模式下拉的全部取值：没有「跟随上游」这一档，模式必须自己选。 */
@@ -1170,7 +1271,11 @@
           save({ mode: '' }, `已关闭注入：请求原样放行（记住的模式是 ${pendingMode}）`)
           return
         }
-        save({ mode: pendingMode }, `已开始注入：模式 ${pendingMode}`)
+        const r = options.routing
+        const hasWrap = Boolean(r?.hubInject || (r?.agents || []).length || (r?.targets || []).length)
+        const patch = { mode: pendingMode }
+        if (r?.active && !hasWrap) patch.routing = { ...r, active: false }
+        save(patch, `已开始注入：模式 ${pendingMode}`)
         refresh()
       },
     }, live ? '已注入' : '开始注入')
@@ -1244,6 +1349,39 @@
   function wire() {
     // 模式选择器与「确认注入」都是每次 renderPlan 重建的，监听写在创建处（onclick/onkeydown），
     // 这里只绑那些常驻不动的控件。
+    $('btn-open-settings')?.addEventListener('click', () => setView('settings'))
+    $('route-summary-pill')?.addEventListener('click', () => setView('settings'))
+    $('btn-back-catalog')?.addEventListener('click', () => setView('catalog'))
+
+    for (const btn of document.querySelectorAll('[data-skin-val]')) {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.skinVal || 'fish'
+        save({ routing: { ...(options.routing || {}), skin: val } }, `已切换皮肤为 ${SKIN_NAMES[val] || val}`)
+        flush()
+      })
+    }
+
+    for (const btn of document.querySelectorAll('[data-theme-val]')) {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.themeVal || 'auto'
+        save({ routing: { ...(options.routing || {}), theme: val } }, `已切换舞台配色为 ${THEME_NAMES[val] || val}`)
+        flush()
+      })
+    }
+
+    $('rt-btn-clear-routing')?.addEventListener('click', () => {
+      save({
+        routing: {
+          ...(options.routing || {}),
+          active: false,
+          hubInject: false,
+          agents: [],
+          targets: [],
+        },
+      }, '已清除路由定向包裹，恢复主页面人设模式注入')
+      flush()
+    })
+
     $('q').addEventListener('input', (e) => { query = e.target.value; render() })
 
     // 详情浮层：右上角 ×、点空白处、按 Esc 都能关。
@@ -1363,9 +1501,11 @@
       options = {}
     }
     wire()
+    setView(activeView)
     render()
     // 预览用：?menu=1 直接把下拉面板展开，省得截图时还要模拟点击。
     if (new URLSearchParams(location.search).get('menu') === '1') {
+      setView('catalog')
       modeMenuOpen = true
       renderPlan()
     }

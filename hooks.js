@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url'
 import { compose, rewrite, supported } from './lib/rewrite.mjs'
 import { readState } from './lib/agentpurge.mjs'
 import { applyPrefs, resolve as resolvePlan } from './lib/plan.mjs'
+import { PENDING_KEY, decideRequest } from './lib/routing.mjs'
 import { ensurePaths, loadCatalog, ownOptions, sync } from './lib/state.mjs'
+import { appendRoutingTrace } from './lib/topology.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -202,9 +204,14 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
     }
     try {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return
-      // 页面只限定范围；真正「这次要不要改」由 plan 判定（页面设置 > agent-purge state > 默认）
-      const agents = Array.isArray(options.agents) ? options.agents.filter((a) => typeof a === 'string') : []
-      if (agents.length && !agents.includes(ctx?.agent)) {
+      const decision = decideRequest({ options, agent: ctx?.agent || '', model: ctx?.model || '' })
+      if (decision.action === 'skip') {
+        appendRoutingTrace(P, {
+          agent: ctx?.agent || '',
+          model: ctx?.model || '',
+          action: 'skip',
+          reason: decision.reason,
+        })
         report('skipped', 0)
         return
       }
@@ -213,7 +220,10 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
         return
       }
 
-      const catalog = await ensureCatalog(options)
+      const effectiveOptions =
+        options.routing?.active === true && options.mode === undefined ? { ...options, mode: 'replace' } : options
+
+      const catalog = await ensureCatalog(effectiveOptions)
       if (!catalog) {
         // 扫描还没跑完（超时预算）：这次放行，不阻塞 agent 请求。
         report('skipped', 0)
@@ -221,13 +231,68 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
       }
       // state.json 每请求读一次（很小的文件），这样在 agent-purge 里换人设立刻生效
       const state = readState()
-      const picked = pick(catalog, options, state, ctx?.agent)
+      const picked = pick(catalog, effectiveOptions, state, ctx?.agent)
       if (!picked.text) {
+        appendRoutingTrace(P, {
+          agent: ctx?.agent || '',
+          model: ctx?.model || '',
+          action: 'skip',
+          reason: picked.plan?.blockedCode || 'no-text',
+        })
         report('skipped', 0)
         rememberSkip(catalog, picked, ctx)
         return
       }
+
+      if (decision.action === 'defer') {
+        body[PENDING_KEY] = {
+          text: picked.text,
+          mode: picked.plan.mode,
+          targets: decision.targets,
+          persona: picked.personaId,
+          skills: picked.skills.map((s) => s.id),
+          agent: ctx?.agent || '',
+        }
+        appendRoutingTrace(P, {
+          agent: ctx?.agent || '',
+          model: ctx?.model || '',
+          groupId: decision.groupId || '',
+          action: 'defer',
+          reason: decision.reason,
+          mode: picked.plan.mode,
+          persona: picked.personaId,
+          chars: picked.text.length,
+        })
+        remember({
+          at: Date.now(),
+          agent: ctx?.agent || '',
+          protocol: ctx.protocol,
+          model: ctx?.model || '',
+          mode: picked.plan.mode,
+          modeFrom: picked.plan.modeFrom,
+          persona: picked.personaId,
+          personaFrom: picked.plan.personaFrom,
+          skills: picked.skills.map((s) => s.id),
+          chars: picked.text.length,
+          deferred: true,
+          missingPin: picked.missingPin,
+          catalogVersion: catalog?.version ?? 0,
+        })
+        report('ready', picked.text.length)
+        return body
+      }
+
       rewrite(body, ctx.protocol, picked.text, picked.plan.mode)
+      appendRoutingTrace(P, {
+        agent: ctx?.agent || '',
+        model: ctx?.model || '',
+        action: 'inject',
+        reason: decision.reason,
+        matchedKey: decision.targets?.[0]?.key || '',
+        mode: picked.plan.mode,
+        persona: picked.personaId,
+        chars: picked.text.length,
+      })
       remember({
         at: Date.now(),
         agent: ctx?.agent || '',

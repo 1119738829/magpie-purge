@@ -19,6 +19,7 @@ const html = read('page', 'index.html')
 const css = read('page', 'style.css')
 const app = read('page', 'app.js')
 const plan = read('page', 'plan.js')
+const routingLogic = read('page', 'routing-logic.js')
 const glass = read('page', 'glass.js')
 const hostread = read('page', 'hostread.js')
 const bridge = read('preview', 'bridge.js')
@@ -131,8 +132,9 @@ html[data-theme="light"][data-magpie-glass]{background:linear-gradient(color-mix
   // app.js 原本是 defer：内联到 <head> 里会赶在 DOM 之前跑，什么都取不到。
   // 所以从这个位置摘掉，放到 </body> 前。
   .replace(/<script src="app\.js[^"]*" defer><\/script>/, '')
-  // plan.js / glass.js 是纯计算/只碰文档根，留在原位内联即可（app.js 依赖它们）。
+  // plan.js / routing-logic.js / glass.js 是纯计算/只碰文档根，留在原位内联即可（app.js 依赖它们）。
   .replace(/<script src="plan\.js[^"]*"><\/script>/, `<script>\n${plan}\n</script>`)
+  .replace(/<script src="routing-logic\.js[^"]*"><\/script>/, `<script>\n${routingLogic}\n</script>`)
   .replace(/<script src="glass\.js[^"]*" defer><\/script>/, `<script>\n${glass}\n</script>`)
   // hostread.js 同理：app.js 一启动就要用它取正文。
   .replace(/<script src="hostread\.js[^"]*" defer><\/script>/, `<script>\n${hostread}\n</script>`)

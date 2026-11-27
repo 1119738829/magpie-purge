@@ -74,3 +74,59 @@ test('compose：人设在前，技能带标题依次排开', () => {
   const text = compose({ persona: '人设正文', skills: [{ name: '提纲', text: '先列三层' }, { name: '空', text: '  ' }] })
   assert.equal(text, '人设正文\n\n## 技能：提纲\n\n先列三层')
 })
+
+// Claude Code 走 Anthropic 协议时把身份行放进 messages 里的 {role:"system"}。
+// magpie 会把这条 system 排在顶层 system（也就是人设）之后，后说的赢 —— 现场实测
+// 不处理时人设只有 2/4 次生效，剥掉身份行后 4/4 稳定生效。
+test('anthropic replace：messages 里的 system 身份行要一起剥掉', () => {
+  const body = {
+    system: [{ type: 'text', text: 'You are Claude Code, Anthropic\'s official CLI.' }],
+    messages: [
+      { role: 'system', content: 'You are Claude Code, Anthropic\'s official CLI for Claude.' },
+      { role: 'user', content: 'hi' },
+    ],
+  }
+  rewrite(body, 'anthropic', '你是杂鱼', 'replace')
+  assert.equal(body.messages[0].role, 'system', '角色本身不能改，只清正文')
+  assert.equal(body.messages[0].content, '')
+  assert.equal(body.system[0].text, '你是杂鱼')
+})
+
+test('anthropic strict：messages 里的 system 正文清空，但非文本字段（如 output_config）保留', () => {
+  const body = {
+    system: 'You are Claude Code.',
+    messages: [
+      { role: 'system', content: 'You are Claude Code.', output_config: { effort: 'high' } },
+      { role: 'system', content: [{ type: 'text', text: 'identity', cache_control: { type: 'ephemeral' } }] },
+      { role: 'user', content: 'hi' },
+    ],
+  }
+  rewrite(body, 'anthropic', '你是杂鱼', 'strict')
+  assert.equal(body.messages[0].output_config.effort, 'high')
+  assert.equal(body.messages[0].content, '')
+  assert.deepEqual(body.messages[1].content, [{ type: 'text', text: '', cache_control: { type: 'ephemeral' } }])
+})
+
+test('anthropic append：不动 messages 里的 system，只把人设放最前', () => {
+  const body = {
+    system: 'You are Claude Code.',
+    messages: [{ role: 'system', content: 'You are Claude Code.' }, { role: 'user', content: 'hi' }],
+  }
+  rewrite(body, 'anthropic', '你是杂鱼', 'append')
+  assert.equal(body.messages[0].content, 'You are Claude Code.')
+  assert.equal(body.system.length, 2)
+})
+
+test('chat replace：回复之后才出现的 system 也要剥身份行', () => {
+  const body = {
+    messages: [
+      { role: 'system', content: 'You are Codex.' },
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'yo' },
+      { role: 'system', content: 'You are Codex, OpenAI\'s CLI.' },
+    ],
+  }
+  rewrite(body, 'chat', '你是杂鱼', 'replace')
+  assert.equal(body.messages[0].content, '你是杂鱼')
+  assert.equal(body.messages[3].content, '')
+})

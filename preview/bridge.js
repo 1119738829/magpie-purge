@@ -64,6 +64,15 @@
     mode: '',
     persona: '',
     agents: [],
+    routing: {
+      active: false,
+      hubInject: false,
+      skin: 'fish',
+      agents: [],
+      standbyAgents: [],
+      hiddenAgents: [],
+      targets: [],
+    },
     enabled: {},
     pinned: {},
     imports: [],
@@ -107,7 +116,26 @@
         return JSON.parse(JSON.stringify(store))
       },
     },
-    read: async () => ({}),
+    read: async (kind) => {
+      if (kind === 'providers:list') {
+        const topo = window.PURGE_CATALOG?.topology
+        if (topo) return { groups: topo.groups || [], providers: topo.providers || [] }
+      }
+      if (kind === 'usage:day') {
+        return {
+          requests: 7,
+          errors: 0,
+          agents: [
+            { id: 'claude', name: 'Claude Code', model: 'group/deepseek', turns: 7 },
+            { id: 'codex', name: 'Codex', model: 'group/deepseek', turns: 23 },
+          ],
+        }
+      }
+      if (kind === 'usage:summary') {
+        return { totalRequests: 142, todayRequests: 7 }
+      }
+      return {}
+    },
   }
   window.magpie = api
 })()

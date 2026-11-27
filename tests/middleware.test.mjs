@@ -1,0 +1,110 @@
+// hooks.js + middleware.js 端到端协作：路由组指定模型部分注入，绝不泄露 __magpie_purge_pending__。
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { createHook } from '../hooks.js'
+import { PENDING_KEY } from '../lib/routing.mjs'
+import * as middleware from '../middleware.js'
+
+const dirs = []
+function workspace() {
+  const dir = mkdtempSync(join(tmpdir(), 'purge-mw-'))
+  dirs.push(dir)
+  mkdirSync(join(dir, 'page'), { recursive: true })
+  process.env.PURGE_STATE_DIR = join(dir, 'state')
+  return dir
+}
+after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
+
+test('middleware.js 绝不依赖任何 node:* 模块（moejs 沙箱契约）', () => {
+  const src = readFileSync(new URL('../middleware.js', import.meta.url), 'utf8')
+  const routingSrc = readFileSync(new URL('../lib/routing.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /from\s+['"]node:/)
+  assert.doesNotMatch(routingSrc, /from\s+['"]node:/)
+})
+
+test('routing.active 下仅包裹组内单一成员时：命中成员注入，同组兄弟原样放行', async () => {
+  const root = workspace()
+  const src = join(root, 'src')
+  mkdirSync(src)
+  writeFileSync(join(src, 'anima.md'), '---\nid: anima\nname: Anima\n---\n你是 Anima。')
+
+  const hook = createHook(root)
+  const options = {
+    persona: 'anima',
+    imports: [{ op: 'import', path: join(src, 'anima.md'), at: 1 }],
+    refreshAt: 777,
+    // 验证未显式选 mode 时，routing.active 自动用 replace 兜底
+    routing: {
+      active: true,
+      hubInject: false,
+      agents: [],
+      targets: [
+        {
+          groupId: 'deepseek',
+          providerId: 'trae-cn',
+          providerName: 'Trae-cn',
+          model: 'deepseek-v4.1-flash-max',
+        },
+      ],
+    },
+  }
+
+  const origBody = { system: 'You are Claude Code.\nKeep concise.' }
+  const outHook = await hook.onRequest(origBody, {
+    protocol: 'anthropic',
+    agent: 'claude',
+    model: 'group/deepseek',
+    options,
+    report: () => {},
+  })
+  assert.ok(outHook?.[PENDING_KEY], 'hooks 应对路由组返回 pending payload')
+  assert.equal(outHook.system, 'You are Claude Code.\nKeep concise.', 'hooks 阶段尚未改写 system')
+
+  const mwCtx = { protocol: 'anthropic', state: {} }
+  const afterReq = middleware.onRequest(outHook, mwCtx)
+  assert.equal(Object.prototype.hasOwnProperty.call(afterReq, PENDING_KEY), false, 'onRequest 必须剥离临时标记键')
+  assert.ok(mwCtx.state.purgePending, 'onRequest 应将待定注入暂存在 ctx.state.purgePending')
+
+  // 第 1 跳尝试：Magpie 轮流交给同组未被包裹的 商汤小浣熊 -> 原样放行
+  const siblingBody = structuredClone(afterReq)
+  const skipOut = middleware.onProvider(siblingBody, {
+    ...mwCtx,
+    provider: { id: 'raccoon', name: '商汤小浣熊', model: 'sn-deepseek-v4.1-flash-1017' },
+  })
+  assert.equal(skipOut, undefined)
+  assert.equal(siblingBody.system, 'You are Claude Code.\nKeep concise.')
+
+  // 第 2 跳尝试：Magpie 路由到被包裹的 Trae-cn -> 执行注入！
+  const targetBody = structuredClone(afterReq)
+  const hitOut = middleware.onProvider(targetBody, {
+    ...mwCtx,
+    provider: { id: 'trae-cn', name: 'Trae-cn', model: 'deepseek-v4.1-flash-max(high)' },
+  })
+  assert.ok(hitOut)
+  assert.equal(hitOut.system.length, 2)
+  assert.equal(hitOut.system[0].text, '你是 Anima。')
+  assert.equal(hitOut.system[1].text, 'Keep concise.')
+})
+
+test('routing.active 开启但页面显式关掉注入（mode="" 或 "off"）时不自动开启 replace', async () => {
+  const root = workspace()
+  const hook = createHook(root)
+  for (const offMode of ['', 'off']) {
+    const body = { system: 'You are Claude Code.' }
+    const out = await hook.onRequest(body, {
+      protocol: 'anthropic',
+      agent: 'claude',
+      model: 'claude-sonnet-4.5',
+      options: {
+        mode: offMode,
+        routing: { active: true, hubInject: true, agents: [], targets: [] },
+      },
+      report: () => {},
+    })
+    assert.equal(out, undefined, `mode=${JSON.stringify(offMode)} 时应原样放行`)
+    assert.equal(body.system, 'You are Claude Code.')
+  }
+})
