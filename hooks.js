@@ -204,11 +204,12 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
     }
     try {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return
-      const decision = decideRequest({ options, agent: ctx?.agent || '', model: ctx?.model || '' })
+      const reqModel = ctx?.model || body?.model || ''
+      const decision = decideRequest({ options, agent: ctx?.agent || '', model: reqModel })
       if (decision.action === 'skip') {
         appendRoutingTrace(P, {
           agent: ctx?.agent || '',
-          model: ctx?.model || '',
+          model: reqModel,
           action: 'skip',
           reason: decision.reason,
         })
@@ -235,7 +236,7 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
       if (!picked.text) {
         appendRoutingTrace(P, {
           agent: ctx?.agent || '',
-          model: ctx?.model || '',
+          model: reqModel,
           action: 'skip',
           reason: picked.plan?.blockedCode || 'no-text',
         })
@@ -252,10 +253,11 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
           persona: picked.personaId,
           skills: picked.skills.map((s) => s.id),
           agent: ctx?.agent || '',
+          protocol: ctx?.protocol || '',
         }
         appendRoutingTrace(P, {
           agent: ctx?.agent || '',
-          model: ctx?.model || '',
+          model: reqModel,
           groupId: decision.groupId || '',
           action: 'defer',
           reason: decision.reason,
@@ -267,7 +269,7 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
           at: Date.now(),
           agent: ctx?.agent || '',
           protocol: ctx.protocol,
-          model: ctx?.model || '',
+          model: reqModel,
           mode: picked.plan.mode,
           modeFrom: picked.plan.modeFrom,
           persona: picked.personaId,
@@ -285,7 +287,7 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
       rewrite(body, ctx.protocol, picked.text, picked.plan.mode)
       appendRoutingTrace(P, {
         agent: ctx?.agent || '',
-        model: ctx?.model || '',
+        model: reqModel,
         action: 'inject',
         reason: decision.reason,
         matchedKey: decision.targets?.[0]?.key || '',
@@ -297,7 +299,7 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
         at: Date.now(),
         agent: ctx?.agent || '',
         protocol: ctx.protocol,
-        model: ctx?.model || '',
+        model: reqModel,
         mode: picked.plan.mode,
         modeFrom: picked.plan.modeFrom,
         persona: picked.personaId,

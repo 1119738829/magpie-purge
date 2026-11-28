@@ -160,3 +160,84 @@ test('网关 lib/routing.mjs 与页面 page/routing-logic.js 逐用例结论一�
     assert.deepEqual(normalizeRouting(c.options.routing, c.options.agents), browserLogic.normalizeRouting(c.options.routing, c.options.agents))
   }
 })
+
+test('同模型跨厂商严格区分，以及 providerName / preset / 失真打码兼容', () => {
+  const sameModelTargets = [
+    { groupId: 'deepseek', providerId: 'meoo', providerName: 'Meoo', model: 'deepseek-v4.1-flash-1017' },
+  ]
+  assert.ok(
+    matchProviderTarget({ id: 'meoo', name: 'Meoo', model: 'deepseek-v4.1-flash-1017' }, sameModelTargets),
+    '包裹的 meoo 必须命中',
+  )
+  assert.equal(
+    matchProviderTarget({ id: 'codearts', name: 'CodeArts', model: 'deepseek-v4.1-flash-1017' }, sameModelTargets),
+    null,
+    '同模型但未包裹的 codearts 绝不能误命中',
+  )
+
+  // DOM 兜底缺 providerId 但有 providerName，且 account 是用户显示昵称/打码文本而 ctx.provider.account 是订阅类型
+  const nameFallbackTargets = [
+    { groupId: 'deepseek', providerId: '', providerName: 'Trae CN', account: 'sma', model: 'deepseek-v4.1-flash-max' },
+  ]
+  assert.ok(
+    matchProviderTarget(
+      { id: 'trae-cn', name: 'Trae CN', account: 'trae-cn', model: 'deepseek-v4.1-flash-max' },
+      nameFallbackTargets,
+    ),
+  )
+  assert.ok(
+    browserLogic.matchProviderTarget(
+      { id: 'trae-cn', name: 'Trae CN', account: 'trae-cn', model: 'deepseek-v4.1-flash-max' },
+      nameFallbackTargets,
+    ),
+  )
+
+  // preset 兜底
+  const presetTargets = [{ groupId: 'deepseek', preset: 'trae-cn', model: 'deepseek-v4.1-flash-max' }]
+  assert.ok(matchProviderTarget({ id: 'trae-cn', name: 'Trae CN', model: 'deepseek-v4.1-flash-max' }, presetTargets))
+
+  // 历史打码残留（providerId/providerName/preset 均空，只有打码 account）保守不命中
+  const brokenTargets = [{ groupId: '', providerId: '', providerName: '', preset: '', account: 'sma', model: '' }]
+  assert.equal(
+    matchProviderTarget({ id: 'trae-cn', name: 'Trae CN', account: 'trae-cn', model: 'deepseek-v4.1-flash-max' }, brokenTargets),
+    null,
+  )
+  assert.equal(
+    browserLogic.matchProviderTarget(
+      { id: 'trae-cn', name: 'Trae CN', account: 'trae-cn', model: 'deepseek-v4.1-flash-max' },
+      brokenTargets,
+    ),
+    null,
+  )
+})
+
+test('新增接入 Agent 别名对齐及同厂商多账号同模型严格隔离', () => {
+  for (const [a, b] of [
+    ['dsh', 'DeepSeek Harness'],
+    ['obsidian-memory', 'Obsidian 记忆 Agent'],
+    ['obsidian', 'obsidian-memory'],
+    ['zcode', 'ZCode'],
+    ['agy', 'Antigravity CLI'],
+  ]) {
+    assert.equal(sameAgent(a, b), true, `lib sameAgent(${a}, ${b})`)
+    assert.equal(browserLogic.sameAgent(a, b), true, `browser sameAgent(${a}, ${b})`)
+  }
+
+  const multiAcctTargets = [
+    { groupId: 'deepseek', providerId: 'meoo', providerName: 'Meoo', account: 'alice', model: 'deepseek-v4.1-flash-1017' },
+  ]
+  assert.ok(
+    matchProviderTarget({ id: 'meoo', name: 'Meoo', account: 'alice', model: 'deepseek-v4.1-flash-1017' }, multiAcctTargets),
+    '同一厂商同一模型被包裹账号 alice 必须命中',
+  )
+  assert.equal(
+    matchProviderTarget({ id: 'meoo', name: 'Meoo', account: 'bob', model: 'deepseek-v4.1-flash-1017' }, multiAcctTargets),
+    null,
+    '同一厂商同一模型但未包裹账号 bob 绝不能误命中',
+  )
+  assert.equal(
+    browserLogic.matchProviderTarget({ id: 'meoo', name: 'Meoo', account: 'bob', model: 'deepseek-v4.1-flash-1017' }, multiAcctTargets),
+    null,
+    'browserLogic 同厂商未包裹账号 bob 绝不能误命中',
+  )
+})

@@ -1131,12 +1131,20 @@ window.__PURGE_BLOCKED__ = {
 ;(function initPurgeRoutingLogic(root) {
   var PENDING_KEY = '__magpie_purge_pending__'
   var EFFORT_RE = /\s*\((?:minimal|low|medium|high|xhigh|max)\)\s*$/i
+  var ALIAS_RE = /\s*\[[^\]\s]{1,16}\]\s*$/
 
   var AGENT_ALIASES = {
     claude: ['claude', 'claude-code', 'claudecode', 'claude code'],
     'claude-code': ['claude', 'claude-code', 'claudecode', 'claude code'],
     codex: ['codex', 'openai-codex', 'codex-cli'],
     opencode: ['opencode', 'open-code', 'open code'],
+    dsh: ['dsh', 'deepseek-harness', 'deepseek harness'],
+    zcode: ['zcode', 'z-code', 'z code'],
+    'obsidian-memory': ['obsidian-memory', 'obsidian', 'obsidian 记忆 agent'],
+    agy: ['agy', 'antigravity-cli', 'antigravity cli'],
+    antigravity: ['antigravity'],
+    workbuddy: ['workbuddy', 'workbuddy-ai'],
+    qoder: ['qoder', 'qoder-cn'],
     cursor: ['cursor'],
     cline: ['cline'],
     windsurf: ['windsurf'],
@@ -1148,6 +1156,23 @@ window.__PURGE_BLOCKED__ = {
       .trim()
       .replace(EFFORT_RE, '')
       .trim()
+  }
+
+  function stripAlias(model) {
+    return String(model == null ? '' : model)
+      .trim()
+      .replace(ALIAS_RE, '')
+      .trim()
+  }
+
+  function normalizeModel(model) {
+    var s = String(model == null ? '' : model).trim()
+    for (var i = 0; i < 4; i++) {
+      var next = stripAlias(stripEffort(s))
+      if (next === s) break
+      s = next
+    }
+    return s
   }
 
   function agentKeys(raw) {
@@ -1188,7 +1213,7 @@ window.__PURGE_BLOCKED__ = {
     var providerName = String(t.providerName || '').trim()
     var preset = String(t.preset || '').trim()
     var account = String(t.account || '').trim()
-    var model = stripEffort(t.model || '')
+    var model = normalizeModel(t.model || '')
     var key =
       String(t.key || '').trim() ||
       [groupId || '*', providerId || providerName || preset || '*', account || '*', model || '*'].join('::')
@@ -1236,12 +1261,12 @@ window.__PURGE_BLOCKED__ = {
   function extractGroupId(model) {
     var s = String(model == null ? '' : model).trim()
     var m = s.match(/^group\/(.+)$/i)
-    return m ? m[1].trim() : ''
+    return m ? normalizeModel(m[1]) : ''
   }
 
   function modelMatches(providerModel, targetModel) {
-    var pm = stripEffort(providerModel).toLowerCase()
-    var tm = stripEffort(targetModel).toLowerCase()
+    var pm = normalizeModel(providerModel).toLowerCase()
+    var tm = normalizeModel(targetModel).toLowerCase()
     if (!tm) return true
     if (!pm) return false
     if (pm === tm) return true
@@ -1255,6 +1280,7 @@ window.__PURGE_BLOCKED__ = {
     var tid = String(target.providerId || '').trim().toLowerCase()
     var pName = String(provider.name || '').trim().toLowerCase()
     var tName = String(target.providerName || '').trim().toLowerCase()
+    var tPreset = String(target.preset || '').trim().toLowerCase()
     var pAcct = String(provider.account || '').trim().toLowerCase()
     var tAcct = String(target.account || '').trim().toLowerCase()
 
@@ -1262,11 +1288,15 @@ window.__PURGE_BLOCKED__ = {
 
     if (tid && pid) {
       if (tid !== pid) return false
-    } else if (tAcct && pAcct) {
-      if (tAcct !== pAcct) return false
+      if (tAcct && pAcct && pAcct !== pid && pAcct !== tPreset && tAcct !== pAcct) return false
     } else if (tName && pName) {
       if (tName !== pName) return false
-    } else if (tid || tAcct || tName) {
+      if (tAcct && pAcct && pAcct !== pid && pAcct !== tPreset && tAcct !== pAcct) return false
+    } else if (tPreset && (pid || pAcct)) {
+      if (tPreset !== pid && tPreset !== pAcct) return false
+    } else if (tAcct && pAcct) {
+      if (tAcct !== pAcct) return false
+    } else if (tid || tName || tPreset || tAcct) {
       return false
     }
     return true
@@ -1317,10 +1347,10 @@ window.__PURGE_BLOCKED__ = {
       return { action: 'defer', reason: 'group-member-targets', groupId: groupId, targets: groupTargets }
     }
 
-    var reqLower = stripEffort(reqModel).toLowerCase()
+    var reqLower = normalizeModel(reqModel).toLowerCase()
     var directMatches = routing.targets.filter(function (t) {
       if (t.groupId) return false
-      var tm = stripEffort(t.model).toLowerCase()
+      var tm = normalizeModel(t.model).toLowerCase()
       var pid = String(t.providerId || '').toLowerCase()
       var combo = pid && tm ? pid + '/' + tm : ''
       if (combo && reqLower === combo) return true
@@ -4295,6 +4325,7 @@ html[data-theme="light"][data-magpie-glass]{background:linear-gradient(color-mix
           </div>
           <div class="settings-row-ctrl">
             <button type="button" class="quiet" id="rt-btn-clear-routing">清空路由定向包裹</button>
+            <button type="button" class="quiet" id="rt-btn-exit-routing" title="关闭路由定向模式，恢复按主页面人设与模式全局生效">恢复全局模式</button>
           </div>
         </div>
         <p class="settings-help">
@@ -5285,7 +5316,9 @@ html[data-theme="light"][data-magpie-glass]{background:linear-gradient(color-mix
     }
 
     const clearBtn = $('rt-btn-clear-routing')
-    if (clearBtn) clearBtn.disabled = !(norm.active || wrapCount > 0)
+    if (clearBtn) clearBtn.disabled = wrapCount === 0
+    const exitBtn = $('rt-btn-exit-routing')
+    if (exitBtn) exitBtn.disabled = !norm.active
   }
 
   function render() {
@@ -5581,11 +5614,7 @@ html[data-theme="light"][data-magpie-glass]{background:linear-gradient(color-mix
           save({ mode: '' }, `已关闭注入：请求原样放行（记住的模式是 ${pendingMode}）`)
           return
         }
-        const r = options.routing
-        const hasWrap = Boolean(r?.hubInject || (r?.agents || []).length || (r?.targets || []).length)
-        const patch = { mode: pendingMode }
-        if (r?.active && !hasWrap) patch.routing = { ...r, active: false }
-        save(patch, `已开始注入：模式 ${pendingMode}`)
+        save({ mode: pendingMode }, `已开始注入：模式 ${pendingMode}`)
         refresh()
       },
     }, live ? '已注入' : '开始注入')
@@ -5683,12 +5712,27 @@ html[data-theme="light"][data-magpie-glass]{background:linear-gradient(color-mix
       save({
         routing: {
           ...(options.routing || {}),
-          active: false,
+          active: true,
+          manualOff: false,
           hubInject: false,
           agents: [],
           targets: [],
         },
-      }, '已清除路由定向包裹，恢复主页面人设模式注入')
+      }, '已清空全部路由包裹（当前无包裹节点，请求将跳过注入）')
+      flush()
+    })
+
+    $('rt-btn-exit-routing')?.addEventListener('click', () => {
+      save({
+        routing: {
+          ...(options.routing || {}),
+          active: false,
+          manualOff: true,
+          hubInject: false,
+          agents: [],
+          targets: [],
+        },
+      }, '已退出路由定向模式，恢复按主页面人设与模式生效')
       flush()
     })
 

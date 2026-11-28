@@ -20,7 +20,10 @@ export function onRequest(body, ctx) {
   if (pending && typeof pending === 'object' && pending.text && pending.mode) {
     if (ctx && typeof ctx === 'object') {
       if (!ctx.state || typeof ctx.state !== 'object') ctx.state = {}
-      ctx.state.purgePending = pending
+      ctx.state.purgePending = {
+        ...pending,
+        protocol: pending.protocol || ctx.protocol || '',
+      }
     }
   }
   return body
@@ -28,13 +31,23 @@ export function onRequest(body, ctx) {
 
 export function onProvider(body, ctx) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return
-  const pending = ctx?.state?.purgePending
-  if (!pending || typeof pending !== 'object') return
-  if (!pending.text || !pending.mode || !supported(ctx?.protocol)) return
+  let bodyPending = null
+  let stripped = false
+  if (Object.prototype.hasOwnProperty.call(body, PENDING_KEY)) {
+    bodyPending = body[PENDING_KEY]
+    delete body[PENDING_KEY]
+    stripped = true
+  }
+
+  const pending = ctx?.state?.purgePending || bodyPending
+  const proto = [ctx?.protocol, pending?.protocol, ctx?.provider?.protocol].find((p) => supported(p)) || ''
+  if (!pending || typeof pending !== 'object' || !pending.text || !pending.mode || !proto) {
+    return stripped ? body : undefined
+  }
 
   const hit = matchProviderTarget(ctx?.provider, pending.targets)
-  if (!hit) return
+  if (!hit) return stripped ? body : undefined
 
-  rewrite(body, ctx.protocol, pending.text, pending.mode)
+  rewrite(body, proto, pending.text, pending.mode)
   return body
 }

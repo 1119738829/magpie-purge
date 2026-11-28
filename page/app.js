@@ -975,7 +975,9 @@
     }
 
     const clearBtn = $('rt-btn-clear-routing')
-    if (clearBtn) clearBtn.disabled = !(norm.active || wrapCount > 0)
+    if (clearBtn) clearBtn.disabled = wrapCount === 0
+    const exitBtn = $('rt-btn-exit-routing')
+    if (exitBtn) exitBtn.disabled = !norm.active
   }
 
   function render() {
@@ -1271,11 +1273,7 @@
           save({ mode: '' }, `已关闭注入：请求原样放行（记住的模式是 ${pendingMode}）`)
           return
         }
-        const r = options.routing
-        const hasWrap = Boolean(r?.hubInject || (r?.agents || []).length || (r?.targets || []).length)
-        const patch = { mode: pendingMode }
-        if (r?.active && !hasWrap) patch.routing = { ...r, active: false }
-        save(patch, `已开始注入：模式 ${pendingMode}`)
+        save({ mode: pendingMode }, `已开始注入：模式 ${pendingMode}`)
         refresh()
       },
     }, live ? '已注入' : '开始注入')
@@ -1373,12 +1371,27 @@
       save({
         routing: {
           ...(options.routing || {}),
-          active: false,
+          active: true,
+          manualOff: false,
           hubInject: false,
           agents: [],
           targets: [],
         },
-      }, '已清除路由定向包裹，恢复主页面人设模式注入')
+      }, '已清空全部路由包裹（当前无包裹节点，请求将跳过注入）')
+      flush()
+    })
+
+    $('rt-btn-exit-routing')?.addEventListener('click', () => {
+      save({
+        routing: {
+          ...(options.routing || {}),
+          active: false,
+          manualOff: true,
+          hubInject: false,
+          agents: [],
+          targets: [],
+        },
+      }, '已退出路由定向模式，恢复按主页面人设与模式生效')
       flush()
     })
 

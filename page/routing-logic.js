@@ -10,6 +10,13 @@
     'claude-code': ['claude', 'claude-code', 'claudecode', 'claude code'],
     codex: ['codex', 'openai-codex', 'codex-cli'],
     opencode: ['opencode', 'open-code', 'open code'],
+    dsh: ['dsh', 'deepseek-harness', 'deepseek harness'],
+    zcode: ['zcode', 'z-code', 'z code'],
+    'obsidian-memory': ['obsidian-memory', 'obsidian', 'obsidian 记忆 agent'],
+    agy: ['agy', 'antigravity-cli', 'antigravity cli'],
+    antigravity: ['antigravity'],
+    workbuddy: ['workbuddy', 'workbuddy-ai'],
+    qoder: ['qoder', 'qoder-cn'],
     cursor: ['cursor'],
     cline: ['cline'],
     windsurf: ['windsurf'],
@@ -145,6 +152,7 @@
     var tid = String(target.providerId || '').trim().toLowerCase()
     var pName = String(provider.name || '').trim().toLowerCase()
     var tName = String(target.providerName || '').trim().toLowerCase()
+    var tPreset = String(target.preset || '').trim().toLowerCase()
     var pAcct = String(provider.account || '').trim().toLowerCase()
     var tAcct = String(target.account || '').trim().toLowerCase()
 
@@ -152,11 +160,15 @@
 
     if (tid && pid) {
       if (tid !== pid) return false
-    } else if (tAcct && pAcct) {
-      if (tAcct !== pAcct) return false
+      if (tAcct && pAcct && pAcct !== pid && pAcct !== tPreset && tAcct !== pAcct) return false
     } else if (tName && pName) {
       if (tName !== pName) return false
-    } else if (tid || tAcct || tName) {
+      if (tAcct && pAcct && pAcct !== pid && pAcct !== tPreset && tAcct !== pAcct) return false
+    } else if (tPreset && (pid || pAcct)) {
+      if (tPreset !== pid && tPreset !== pAcct) return false
+    } else if (tAcct && pAcct) {
+      if (tAcct !== pAcct) return false
+    } else if (tid || tName || tPreset || tAcct) {
       return false
     }
     return true

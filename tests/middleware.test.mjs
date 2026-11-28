@@ -108,3 +108,30 @@ test('routing.active 开启但页面显式关掉注入（mode="" 或 "off"）时
     assert.equal(body.system, 'You are Claude Code.')
   }
 })
+
+test('onProvider 兜底剥离残余 PENDING_KEY（即使未先经过 onRequest）并使用 pending.protocol', () => {
+  const targets = [{ groupId: 'deepseek', providerId: 'trae-cn', model: 'deepseek-v4.1-flash-max' }]
+
+  const missBody = {
+    system: 'You are Claude Code.',
+    [PENDING_KEY]: { text: '你是 Anima。', mode: 'replace', protocol: 'anthropic', targets },
+  }
+  const missOut = middleware.onProvider(missBody, {
+    provider: { id: 'codearts', name: 'CodeArts', model: 'deepseek-v4.1-flash-1017' },
+  })
+  assert.ok(missOut, '未命中但剥离了 PENDING_KEY 时必须返回剥离后的 body')
+  assert.equal(Object.prototype.hasOwnProperty.call(missOut, PENDING_KEY), false)
+  assert.equal(missOut.system, 'You are Claude Code.')
+
+  const hitBody = {
+    system: 'You are Claude Code.\nKeep concise.',
+    [PENDING_KEY]: { text: '你是 Anima。', mode: 'replace', protocol: 'anthropic', targets },
+  }
+  const hitOut = middleware.onProvider(hitBody, {
+    provider: { id: 'trae-cn', name: 'Trae CN', model: 'deepseek-v4.1-flash-max' },
+  })
+  assert.ok(hitOut)
+  assert.equal(Object.prototype.hasOwnProperty.call(hitOut, PENDING_KEY), false)
+  assert.equal(hitOut.system.length, 2)
+  assert.equal(hitOut.system[0].text, '你是 Anima。')
+})
