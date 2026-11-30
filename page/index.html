@@ -131,21 +131,78 @@
       </section>
 
       <section class="settings-card" aria-label="路由定向注入">
-        <h2 class="settings-card-title">路由定向注入（配合原生路由页增量扩展）</h2>
+        <h2 class="settings-card-title">路由定向注入（官方 Magpie 原生可用，自动同步 FISH-Dock 叠层）</h2>
         <div class="settings-row">
           <div class="settings-row-label">
-            <b>当前路由包裹状态</b>
+            <b>生效范围模式</b>
             <small id="rt-settings-summary" class="rt-settings-summary">正在读取当前路由定向注入配置…</small>
             <div class="rt-target-chips" id="rt-settings-targets" hidden></div>
           </div>
           <div class="settings-row-ctrl">
-            <button type="button" class="quiet" id="rt-btn-clear-routing">清空路由定向包裹</button>
-            <button type="button" class="quiet" id="rt-btn-exit-routing" title="关闭路由定向模式，恢复按主页面人设与模式全局生效">恢复全局模式</button>
+            <div class="theme-seg" role="group" aria-label="注入范围模式切换">
+              <button type="button" id="rt-btn-mode-global" title="对全部匹配请求生效">全局模式</button>
+              <button type="button" id="rt-btn-mode-targeted" title="仅对下方勾选的 Agent / 供应商 / 模型生效">定向注入</button>
+            </div>
+            <button type="button" class="quiet" id="rt-btn-hub-inject" aria-pressed="false" title="在定向模式下对经过总路由的全部流量生效">总路由全局</button>
+            <button type="button" class="quiet" id="rt-btn-clear-routing">清空定向项</button>
+            <button type="button" class="quiet" id="rt-btn-exit-routing" hidden>恢复全局模式</button>
           </div>
         </div>
+
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-label">
+            <b>按 Agent 定向注入</b>
+            <small>点击切换需要注入的 Agent（自动启用定向模式），也可手动添加其它 Agent 标识</small>
+          </div>
+          <div class="rt-agent-bar">
+            <div class="rt-agent-pills" id="rt-agent-pills"></div>
+            <div class="rt-inline-form">
+              <input type="text" id="rt-add-agent" class="rt-input" placeholder="自定义 Agent（如 claude / codex / dsh）" autocomplete="off">
+              <button type="button" class="quiet" id="rt-btn-add-agent">+ 添加 Agent</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-label">
+            <b>按供应商 / 模型定向注入</b>
+            <small>直接选择宿主供应商并填写模型（留空表示该供应商全部模型），无需任何宿主补丁即可在官方 Magpie 生效</small>
+          </div>
+          <div class="rt-target-form">
+            <select id="rt-add-provider" class="rt-select" aria-label="选择供应商">
+              <option value="">任意供应商（按模型名匹配）</option>
+            </select>
+            <input type="text" id="rt-add-model" class="rt-input" list="rt-model-datalist" placeholder="模型名（留空 = 该供应商全部模型）" autocomplete="off">
+            <datalist id="rt-model-datalist"></datalist>
+            <button type="button" class="quiet" id="rt-btn-add-target">+ 添加规则</button>
+          </div>
+        </div>
+
         <p class="settings-help">
-          宿主原生的「模型 → 路由」页面完整保留，本插件不再另起重复路由页；胶囊拖拽与吃豆人包裹效果需以增量组件方式挂载到 Magpie 原生路由页，网关侧已支持按选中模型 / Agent 定向注入。
+          所有定向规则均通过官方 Magpie 原生 <code>middleware.js</code>（<code>onProvider</code>）精确生效，并与 FISH-Dock 路由叠层共享同一份 <code>options.routing</code> 配置。
         </p>
+      </section>
+
+      <section class="settings-card" aria-label="回复侧处理">
+        <h2 class="settings-card-title">回复侧处理（onResponse / onEvent）</h2>
+        <div class="settings-row">
+          <div class="settings-row-label">
+            <b>剥离回复开头 &lt;think&gt; 块</b>
+            <small>自动去掉模型留在正文开头的 &lt;think&gt;…&lt;/think&gt;，防止下一轮回传污染上下文（流式与整包均支持）</small>
+          </div>
+          <div class="settings-row-ctrl">
+            <button type="button" class="quiet" id="rt-btn-strip-think" aria-pressed="true">已开启</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-label">
+            <b>观测空推脱日志</b>
+            <small>识别短拒绝回复并在宿主日志记录 <code>[purge] refusal opening</code>，仅观测不改写回复</small>
+          </div>
+          <div class="settings-row-ctrl">
+            <button type="button" class="quiet" id="rt-btn-refusal-watch" aria-pressed="true">已开启</button>
+          </div>
+        </div>
       </section>
     </div>
   </div>

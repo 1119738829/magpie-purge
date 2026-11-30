@@ -64,6 +64,8 @@
   /** modeMenuOpen 是模式下拉面板是否展开；每次重画都要记住，否则点一下就收。 */
   let modeMenuOpen = false
   let activeView = 'catalog'
+  const DEFAULT_AGENT_PRESETS = ['claude', 'codex', 'dsh', 'agy', 'opencode', 'cursor', 'gemini', 'zcode']
+  const hostHints = { providers: [], models: [], agents: [] }
 
   const SKIN_NAMES = {
     fish: '奶小蛙',
@@ -78,12 +80,75 @@
     light: '浅色',
   }
 
+  async function loadHostHints() {
+    if (typeof bridge?.read !== 'function') return
+    const provMap = new Map()
+    const modelSet = new Set()
+    const agentSet = new Set()
+
+    try {
+      const raw = await bridge.read('providers:list')
+      // 官方无修改 Magpie 返回 [{ id, name }] 数组；预览/扩展宿主可能返回 { providers, groups }
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : []
+      for (const p of list) {
+        if (!p || typeof p !== 'object') continue
+        const id = String(p.id || p.providerId || '').trim()
+        const name = String(p.name || p.providerName || id).trim()
+        if (!id && !name) continue
+        const key = id || name
+        if (!provMap.has(key)) provMap.set(key, { id, name })
+        if (Array.isArray(p.models)) {
+          for (const m of p.models) {
+            const ms = typeof m === 'string' ? m.trim() : String(m?.id || m?.name || '').trim()
+            if (ms) modelSet.add(ms)
+          }
+        }
+      }
+      if (Array.isArray(raw?.groups)) {
+        for (const g of raw.groups) {
+          if (Array.isArray(g?.members)) {
+            for (const m of g.members) {
+              if (typeof m === 'string' && m.includes('/')) modelSet.add(m.split('/').slice(1).join('/').trim())
+              else if (m?.model) modelSet.add(String(m.model).trim())
+            }
+          }
+        }
+      }
+    } catch { /* 官方权限未授予或旧宿主：优雅降级为手动输入 */ }
+
+    try {
+      const summary = await bridge.read('usage:summary', { period: '30d' })
+      const models = Array.isArray(summary?.models) ? summary.models : []
+      for (const m of models) {
+        const ms = typeof m === 'string' ? m.trim() : String(m?.model || m?.id || '').trim()
+        if (ms) modelSet.add(ms)
+      }
+    } catch { /* 可选能力 */ }
+
+    try {
+      const day = await bridge.read('usage:day')
+      const agents = Array.isArray(day?.agents) ? day.agents : []
+      for (const a of agents) {
+        const id = typeof a === 'string' ? a.trim() : String(a?.id || a?.agent || a?.name || '').trim()
+        if (id) agentSet.add(id)
+        const ms = typeof a?.model === 'string' ? a.model.trim() : ''
+        if (ms && !ms.startsWith('group/')) modelSet.add(ms)
+      }
+    } catch { /* 可选能力 */ }
+
+    hostHints.providers = [...provMap.values()]
+    hostHints.models = [...modelSet].filter(Boolean).sort()
+    hostHints.agents = [...agentSet].filter(Boolean)
+    renderSettings()
+  }
+
   function setView(view) {
     activeView = view === 'settings' ? 'settings' : 'catalog'
     const vc = $('view-catalog')
     const vs = $('view-settings')
     if (vc) vc.hidden = activeView !== 'catalog'
     if (vs) vs.hidden = activeView !== 'settings'
+    if (activeView === 'settings') void loadHostHints()
   }
 
   // ---------- 小工具 ----------
@@ -900,9 +965,9 @@
     host.replaceChildren(...rows.slice(0, 24).map((r) => el('li', {}, el('strong', { text: r.name }), `：${r.reason}`)))
   }
 
-  function renderSettings() {
+  function currentRouting() {
     const rawRouting = options.routing && typeof options.routing === 'object' ? options.routing : {}
-    const norm = globalThis.PurgeRoutingLogic?.normalizeRouting
+    return globalThis.PurgeRoutingLogic?.normalizeRouting
       ? globalThis.PurgeRoutingLogic.normalizeRouting(rawRouting, options.agents)
       : {
           active: rawRouting.active === true,
@@ -911,6 +976,17 @@
           targets: Array.isArray(rawRouting.targets) ? rawRouting.targets : [],
           skin: typeof rawRouting.skin === 'string' && rawRouting.skin ? rawRouting.skin : 'fish',
         }
+  }
+
+  function patchRouting(patch, msg) {
+    const base = options.routing && typeof options.routing === 'object' ? options.routing : {}
+    save({ routing: { ...base, ...patch } }, msg)
+    flush()
+  }
+
+  function renderSettings() {
+    const rawRouting = options.routing && typeof options.routing === 'object' ? options.routing : {}
+    const norm = currentRouting()
     const skin = SKIN_NAMES[norm.skin] ? norm.skin : 'fish'
     const themePref = THEME_NAMES[rawRouting.theme] ? rawRouting.theme : 'auto'
 
@@ -942,14 +1018,31 @@
       }
     }
 
+    const btnGlobal = $('rt-btn-mode-global')
+    const btnTargeted = $('rt-btn-mode-targeted')
+    if (btnGlobal) {
+      btnGlobal.classList.toggle('is-active', !norm.active)
+      btnGlobal.setAttribute('aria-pressed', !norm.active ? 'true' : 'false')
+    }
+    if (btnTargeted) {
+      btnTargeted.classList.toggle('is-active', norm.active)
+      btnTargeted.setAttribute('aria-pressed', norm.active ? 'true' : 'false')
+    }
+
+    const hubBtn = $('rt-btn-hub-inject')
+    if (hubBtn) {
+      hubBtn.classList.toggle('is-active', norm.active && norm.hubInject)
+      hubBtn.setAttribute('aria-pressed', norm.active && norm.hubInject ? 'true' : 'false')
+    }
+
     const summary = $('rt-settings-summary')
     if (summary) {
       if (!norm.active) {
-        summary.textContent = '当前未启用指定路由定向包裹（按主页面人设与模式对全部匹配请求生效）。'
+        summary.textContent = '当前为全局模式（按主页面人设与模式对全部匹配请求生效）。'
       } else if (wrapCount === 0) {
-        summary.textContent = '路由定向已开启，但尚未包裹任何节点（当前请求将跳过注入）。'
+        summary.textContent = '定向注入已开启，但尚未勾选任何对象（当前请求将跳过注入，请在下方添加）。'
       } else {
-        summary.textContent = `已启用指定路由定向注入（共 ${wrapCount} 项）：`
+        summary.textContent = `已启用路由定向注入（共 ${wrapCount} 项，点 × 可单项移除）：`
       }
     }
 
@@ -957,14 +1050,43 @@
     if (chipsHost) {
       if (norm.active && wrapCount > 0) {
         const chips = []
-        if (norm.hubInject) chips.push(el('span', { class: 'rt-target-chip', text: 'Magpie 总路由' }))
+        if (norm.hubInject) {
+          chips.push(el('span', { class: 'rt-target-chip' },
+            'Magpie 总路由',
+            el('button', {
+              type: 'button',
+              class: 'rt-chip-del',
+              'aria-label': '移除 Magpie 总路由',
+              text: '×',
+              onclick: () => patchRouting({ hubInject: false }, '已取消 Magpie 总路由全局注入'),
+            }),
+          ))
+        }
         for (const agent of norm.agents) {
-          chips.push(el('span', { class: 'rt-target-chip', text: `Agent: ${agent}` }))
+          chips.push(el('span', { class: 'rt-target-chip' },
+            `Agent: ${agent}`,
+            el('button', {
+              type: 'button',
+              class: 'rt-chip-del',
+              'aria-label': `移除 Agent ${agent}`,
+              text: '×',
+              onclick: () => patchRouting({ agents: norm.agents.filter((a) => a !== agent) }, `已移除 Agent 定向：${agent}`),
+            }),
+          ))
         }
         for (const t of norm.targets) {
-          const prov = t.providerName || t.providerId || t.account || '指定供应商'
-          const label = t.model ? `${prov} / ${t.model}` : prov
-          chips.push(el('span', { class: 'rt-target-chip', text: label }))
+          const prov = t.providerName || t.providerId || t.account || '任意供应商'
+          const label = t.model ? `${prov} / ${t.model}` : `${prov}（全部模型）`
+          chips.push(el('span', { class: 'rt-target-chip' },
+            label,
+            el('button', {
+              type: 'button',
+              class: 'rt-chip-del',
+              'aria-label': `移除定向规则 ${label}`,
+              text: '×',
+              onclick: () => patchRouting({ targets: norm.targets.filter((x) => x.key !== t.key) }, `已移除定向规则：${label}`),
+            }),
+          ))
         }
         chipsHost.hidden = false
         chipsHost.replaceChildren(...chips)
@@ -972,6 +1094,73 @@
         chipsHost.hidden = true
         chipsHost.replaceChildren()
       }
+    }
+
+    // Agent 快捷胶囊（常用 + 宿主近期 + 已选）
+    const agentHost = $('rt-agent-pills')
+    if (agentHost) {
+      const seen = new Set()
+      const candidates = []
+      for (const a of [...DEFAULT_AGENT_PRESETS, ...hostHints.agents, ...norm.agents]) {
+        const k = String(a || '').trim()
+        if (!k || seen.has(k.toLowerCase())) continue
+        seen.add(k.toLowerCase())
+        candidates.push(k)
+      }
+      const selectedSet = new Set(norm.agents.map((a) => a.toLowerCase()))
+      agentHost.replaceChildren(...candidates.map((ag) => {
+        const on = norm.active && selectedSet.has(ag.toLowerCase())
+        return el('button', {
+          type: 'button',
+          class: `rt-agent-pill${on ? ' is-active' : ''}`,
+          'aria-pressed': on ? 'true' : 'false',
+          text: ag,
+          onclick: () => {
+            const exists = norm.agents.some((x) => x.toLowerCase() === ag.toLowerCase())
+            const nextAgents = exists
+              ? norm.agents.filter((x) => x.toLowerCase() !== ag.toLowerCase())
+              : [...norm.agents, ag]
+            patchRouting({
+              active: true,
+              manualOff: false,
+              agents: nextAgents,
+            }, exists ? `已取消 Agent 定向：${ag}` : `已添加 Agent 定向：${ag}`)
+          },
+        })
+      }))
+    }
+
+    // 供应商下拉框与模型 datalist（保留当前选择，不打断用户输入）
+    const provSelect = $('rt-add-provider')
+    if (provSelect) {
+      const prevVal = provSelect.value
+      const opts = [el('option', { value: '', text: '任意供应商（按模型名匹配）' })]
+      for (const p of hostHints.providers) {
+        const label = p.id && p.name && p.id !== p.name ? `${p.name} (${p.id})` : (p.name || p.id)
+        opts.push(el('option', { value: p.id || p.name, text: label }))
+      }
+      provSelect.replaceChildren(...opts)
+      if (prevVal && [...provSelect.options].some((o) => o.value === prevVal)) provSelect.value = prevVal
+    }
+    const modelList = $('rt-model-datalist')
+    if (modelList) {
+      modelList.replaceChildren(...hostHints.models.map((m) => el('option', { value: m })))
+    }
+
+    // 回复侧开关（PR #2）
+    const stripThinkOn = options.stripThink !== false
+    const stripBtn = $('rt-btn-strip-think')
+    if (stripBtn) {
+      stripBtn.classList.toggle('is-active', stripThinkOn)
+      stripBtn.setAttribute('aria-pressed', stripThinkOn ? 'true' : 'false')
+      stripBtn.textContent = stripThinkOn ? '已开启' : '已关闭'
+    }
+    const refusalOn = options.refusalWatch !== false
+    const refusalBtn = $('rt-btn-refusal-watch')
+    if (refusalBtn) {
+      refusalBtn.classList.toggle('is-active', refusalOn)
+      refusalBtn.setAttribute('aria-pressed', refusalOn ? 'true' : 'false')
+      refusalBtn.textContent = refusalOn ? '已开启' : '已关闭'
     }
 
     const clearBtn = $('rt-btn-clear-routing')
@@ -1366,6 +1555,78 @@
         flush()
       })
     }
+
+    $('rt-btn-mode-global')?.addEventListener('click', () => {
+      patchRouting({ active: false, manualOff: true }, '已切换为全局模式（对全部匹配请求生效）')
+    })
+
+    $('rt-btn-mode-targeted')?.addEventListener('click', () => {
+      patchRouting({ active: true, manualOff: false }, '已切换为路由定向注入模式')
+    })
+
+    $('rt-btn-hub-inject')?.addEventListener('click', () => {
+      const norm = currentRouting()
+      const nextHub = !(norm.active && norm.hubInject)
+      patchRouting({ active: true, manualOff: false, hubInject: nextHub }, nextHub ? '已开启 Magpie 总路由全局注入' : '已关闭 Magpie 总路由全局注入')
+    })
+
+    const addCustomAgent = () => {
+      const input = $('rt-add-agent')
+      const val = String(input?.value || '').trim()
+      if (!val) return
+      const norm = currentRouting()
+      const exists = norm.agents.some((a) => a.toLowerCase() === val.toLowerCase())
+      if (!exists) {
+        patchRouting({ active: true, manualOff: false, agents: [...norm.agents, val] }, `已添加 Agent 定向：${val}`)
+      }
+      if (input) input.value = ''
+    }
+    $('rt-btn-add-agent')?.addEventListener('click', addCustomAgent)
+    $('rt-add-agent')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomAgent() } })
+
+    const addTargetRule = () => {
+      const provSelect = $('rt-add-provider')
+      const modelInput = $('rt-add-model')
+      const provVal = String(provSelect?.value || '').trim()
+      const modelVal = String(modelInput?.value || '').trim()
+      if (!provVal && !modelVal) {
+        say('请至少选择一个供应商或填写模型名', 'bad')
+        return
+      }
+      const matchedProv = hostHints.providers.find((p) => p.id === provVal || p.name === provVal)
+      const providerId = matchedProv?.id || provVal
+      const providerName = matchedProv?.name || provVal
+      const key = `${providerId || '*'}/${modelVal || '*'}`
+      const norm = currentRouting()
+      const nextTarget = {
+        key,
+        ...(providerId ? { providerId } : {}),
+        ...(providerName ? { providerName } : {}),
+        ...(modelVal ? { model: modelVal } : {}),
+      }
+      const exists = norm.targets.some((t) => t.key === key)
+      const nextTargets = exists ? norm.targets : [...norm.targets, nextTarget]
+      patchRouting({
+        active: true,
+        manualOff: false,
+        targets: nextTargets,
+      }, exists ? `该定向规则已存在：${key}` : `已添加定向规则：${providerName || '任意供应商'} / ${modelVal || '全部模型'}`)
+      if (modelInput) modelInput.value = ''
+    }
+    $('rt-btn-add-target')?.addEventListener('click', addTargetRule)
+    $('rt-add-model')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addTargetRule() } })
+
+    $('rt-btn-strip-think')?.addEventListener('click', () => {
+      const next = !(options.stripThink !== false)
+      save({ stripThink: next }, next ? '已开启：剥离回复开头 <think> 块' : '已关闭：保留回复开头 <think> 块')
+      flush()
+    })
+
+    $('rt-btn-refusal-watch')?.addEventListener('click', () => {
+      const next = !(options.refusalWatch !== false)
+      save({ refusalWatch: next }, next ? '已开启：观测空推脱日志' : '已关闭：空推脱日志观测')
+      flush()
+    })
 
     $('rt-btn-clear-routing')?.addEventListener('click', () => {
       save({
