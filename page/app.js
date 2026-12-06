@@ -65,7 +65,7 @@
   let modeMenuOpen = false
   let activeView = 'catalog'
   const DEFAULT_AGENT_PRESETS = ['claude', 'codex', 'dsh', 'agy', 'opencode', 'cursor', 'gemini', 'zcode']
-  const hostHints = { providers: [], models: [], agents: [] }
+  const hostHints = { providers: [], groups: [], models: [], agents: [] }
 
   const SKIN_NAMES = {
     fish: '奶小蛙',
@@ -83,8 +83,24 @@
   async function loadHostHints() {
     if (typeof bridge?.read !== 'function') return
     const provMap = new Map()
+    const groupMap = new Map()
     const modelSet = new Set()
     const agentSet = new Set()
+    const normGroupId = (raw) => {
+      const api = globalThis.PurgeRoutingLogic
+      if (api?.normalizeGroupId) return api.normalizeGroupId(raw)
+      const s = String(raw || '').trim()
+      if (/^group\//i.test(s)) return s.slice(6).trim()
+      return s
+    }
+    const pushGroup = (rawId, rawName = '') => {
+      const gid = normGroupId(rawId)
+      if (!gid) return
+      const key = gid.toLowerCase()
+      if (!groupMap.has(key)) {
+        groupMap.set(key, { id: gid, name: String(rawName || '').trim() || gid })
+      }
+    }
 
     try {
       const raw = await bridge.read('providers:list')
@@ -106,6 +122,8 @@
       }
       if (Array.isArray(raw?.groups)) {
         for (const g of raw.groups) {
+          if (!g || typeof g !== 'object') continue
+          pushGroup(g.ref || g.id, g.name || g.id)
           if (Array.isArray(g?.members)) {
             for (const m of g.members) {
               if (typeof m === 'string' && m.includes('/')) modelSet.add(m.split('/').slice(1).join('/').trim())
@@ -121,7 +139,9 @@
       const models = Array.isArray(summary?.models) ? summary.models : []
       for (const m of models) {
         const ms = typeof m === 'string' ? m.trim() : String(m?.model || m?.id || '').trim()
-        if (ms) modelSet.add(ms)
+        if (!ms) continue
+        if (/^(?:group|auto)\//i.test(ms)) pushGroup(ms)
+        else modelSet.add(ms)
       }
     } catch { /* 可选能力 */ }
 
@@ -132,11 +152,14 @@
         const id = typeof a === 'string' ? a.trim() : String(a?.id || a?.agent || a?.name || '').trim()
         if (id) agentSet.add(id)
         const ms = typeof a?.model === 'string' ? a.model.trim() : ''
-        if (ms && !ms.startsWith('group/')) modelSet.add(ms)
+        if (!ms) continue
+        if (/^(?:group|auto)\//i.test(ms)) pushGroup(ms)
+        else modelSet.add(ms)
       }
     } catch { /* 可选能力 */ }
 
     hostHints.providers = [...provMap.values()]
+    hostHints.groups = [...groupMap.values()]
     hostHints.models = [...modelSet].filter(Boolean).sort()
     hostHints.agents = [...agentSet].filter(Boolean)
     renderSettings()
@@ -1075,8 +1098,15 @@
           ))
         }
         for (const t of norm.targets) {
-          const prov = t.providerName || t.providerId || t.account || '任意供应商'
-          const label = t.model ? `${prov} / ${t.model}` : `${prov}（全部模型）`
+          const prov = t.providerName || t.providerId || t.account || ''
+          const groupLabel = t.groupId
+            ? (/^auto\//i.test(t.groupId) ? `自动组: ${t.groupId.slice(5)}` : `路由组: ${t.groupId}`)
+            : ''
+          const label = groupLabel && !prov && !t.model
+            ? groupLabel
+            : groupLabel
+              ? `${groupLabel} · ${prov || '任意供应商'}${t.model ? ` / ${t.model}` : '（全部模型）'}`
+              : (t.model ? `${prov || '任意供应商'} / ${t.model}` : `${prov || '任意供应商'}（全部模型）`)
           chips.push(el('span', { class: 'rt-target-chip' },
             label,
             el('button', {
@@ -1128,6 +1158,19 @@
           },
         })
       }))
+    }
+
+    // 路由组下拉框（保留当前选择，不打断用户输入）
+    const groupSelect = $('rt-add-group')
+    if (groupSelect) {
+      const prevVal = groupSelect.value
+      const opts = [el('option', { value: '', text: hostHints.groups.length ? '选择宿主路由组（或在右侧手填）' : '未读到宿主路由组（请在右侧手填组 ID）' })]
+      for (const g of hostHints.groups) {
+        const label = g.name && g.name !== g.id ? `${g.name} (${g.id})` : g.id
+        opts.push(el('option', { value: g.id, text: label }))
+      }
+      groupSelect.replaceChildren(...opts)
+      if (prevVal && [...groupSelect.options].some((o) => o.value === prevVal)) groupSelect.value = prevVal
     }
 
     // 供应商下拉框与模型 datalist（保留当前选择，不打断用户输入）
@@ -1583,6 +1626,37 @@
     }
     $('rt-btn-add-agent')?.addEventListener('click', addCustomAgent)
     $('rt-add-agent')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomAgent() } })
+
+    const addGroupRule = () => {
+      const groupSelect = $('rt-add-group')
+      const groupInput = $('rt-add-group-input')
+      const rawVal = String(groupInput?.value || groupSelect?.value || '').trim()
+      if (!rawVal) {
+        say('请选择一个路由组或输入组 ID', 'bad')
+        return
+      }
+      const api = globalThis.PurgeRoutingLogic
+      const groupId = api?.normalizeGroupId ? api.normalizeGroupId(rawVal) : rawVal.replace(/^group\//i, '').trim()
+      if (!groupId) {
+        say('路由组 ID 不能为空', 'bad')
+        return
+      }
+      const key = `${groupId}::*::*::*`
+      const norm = currentRouting()
+      const exists = norm.targets.some(
+        (t) => t.groupId && !t.providerId && !t.providerName && !t.preset && !t.account && !t.model && t.groupId.toLowerCase() === groupId.toLowerCase(),
+      )
+      const nextTargets = exists ? norm.targets : [...norm.targets, { key, groupId }]
+      const label = /^auto\//i.test(groupId) ? `自动组 ${groupId.slice(5)}` : `路由组 ${groupId}`
+      patchRouting({
+        active: true,
+        manualOff: false,
+        targets: nextTargets,
+      }, exists ? `该路由组规则已存在：${label}` : `已添加${label}定向（自动兼容 Claude Desktop 别名）`)
+      if (groupInput) groupInput.value = ''
+    }
+    $('rt-btn-add-group')?.addEventListener('click', addGroupRule)
+    $('rt-add-group-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addGroupRule() } })
 
     const addTargetRule = () => {
       const provSelect = $('rt-add-provider')

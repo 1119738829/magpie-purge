@@ -206,7 +206,8 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
     try {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return
       const reqModel = ctx?.model || body?.model || ''
-      const decision = decideRequest({ options, agent: ctx?.agent || '', model: reqModel })
+      const reqGroup = ctx?.group || ctx?.groupRef || ''
+      const decision = decideRequest({ options, agent: ctx?.agent || '', model: reqModel, group: reqGroup })
       if (decision.action === 'skip') {
         appendRoutingTrace(P, {
           agent: ctx?.agent || '',
@@ -289,6 +290,7 @@ export function createHook(root = here, { deadlineMs = 400, rescanMs = 30_000, w
       appendRoutingTrace(P, {
         agent: ctx?.agent || '',
         model: reqModel,
+        groupId: decision.groupId || '',
         action: 'inject',
         reason: decision.reason,
         matchedKey: decision.targets?.[0]?.key || '',

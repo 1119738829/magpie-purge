@@ -27,7 +27,7 @@ This is a single-package **page plugin + gateway hook** for magpie—not a FISH 
 | npm | [`@fish-under-sea/magpie-purge`](https://www.npmjs.com/package/@fish-under-sea/magpie-purge) |
 | Repository | <https://github.com/Fish-under-sea/magpie-purge> |
 | Sidebar Title | 破甲&注入 (`magpie.page.titles`) |
-| Current Version | `0.9.0` |
+| Current Version | `0.9.1` |
 | License | MIT |
 
 ## ✨ Features & What It Solves
@@ -102,6 +102,7 @@ Stored in magpie's `plugins.json` and editable from the plugin page:
 | `useAgentPurge` | Default `false`. Set `true` to read `~/.agent-purge/state.json` |
 | `stripThink` | Default `true`: strip leading `<think>…</think>` blocks from responses (both buffered and streaming) |
 | `refusalWatch` | Default `true`: conservatively log short empty refusals (`[purge] refusal opening`) without altering replies |
+| `routing` | Targeted routing rules (`active` / `hubInject` / `agents` / `targets`) by Agent, routing group (`groupId`), provider, or model |
 
 ```bash
 # Opt in to agent-purge state or toggle response-side hooks
@@ -119,6 +120,10 @@ magpie plugin options magpie-purge '{"refusalWatch":false}'
 ### UI, Response Hooks & Boundaries
 
 - **Two-step import & status bar**: Top status bar shows live injection state and a one-click next action; imports use a two-step Select → Import flow to prevent accidental writes.
+- **Targeted routing, Claude Desktop aliases & `auto/<model>` groups**:
+  - Configure targeted rules by Agent, **routing group (`groupId`)**, provider, or model in the secondary Appearance & Options view (`options.routing.targets`). Targets with `groupId` are strictly scoped to matching group requests and never leak to direct non-group traffic.
+  - **Claude Desktop / Claude Code alias resolution**: Under Claude Desktop, magpie hashes routing group refs into 10-digit aliases (`mythos-magpie-<n>`, `anthropic/magpie-<n>`, `claude-magpie-<n>`, `magpie-<n>.anthropic.*`, with optional `[1m]` suffix across the base entry and 4 tiers: `opus / sonnet / haiku / fable`). `lib/routing.mjs` resolves these aliases back to configured `groupId` values automatically using FNV-1a 64 `% 1e10`, and will prefer upstream `ctx.group` once [yetone/magpie#9222](https://github.com/yetone/magpie/issues/9222) lands.
+  - **Manual groups vs. auto-discovered groups**: Manual groups use canonical ref `group/<id>` (enter `<id>` or `group/<id>`); auto-discovered groups use `auto/<model>` and hash differently for Desktop aliases, so enter `auto/<model>` explicitly (e.g. `auto/deepseek-v3`).
 - **Response-side hooks**: `onResponse` / `onEvent` strip leading `<think>` blocks (with chunk-boundary buffering) and log empty refusal openings—never retrying or rewriting reply content, always fail-open.
 - **Why bodies are split out**: Inlining ~130 KB of red-team manuals into `page/catalog.js` previously triggered Windows Defender (`Trojan:Script/Wacatac.C!ml`). Separating bodies and loading them via `page/hostread.js` (direct `fetch` → host window `asset` bridge under `connect-src 'none'` CSP) eliminates false positives.
 - **Liquid Glass (magpie 2.4.0+)**: `page/glass.js` consumes host four-region glass metrics (`sidebar / content / overlay / control`) and official `--magpie-*` tokens, degrading gracefully when `backdrop-filter` is unavailable or reduced transparency is enabled.

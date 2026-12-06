@@ -165,6 +165,20 @@
 
         <div class="settings-row settings-row-stack">
           <div class="settings-row-label">
+            <b>按路由组定向注入</b>
+            <small>选择宿主路由组或手动输入组 ID（手工组填 <code>id</code> 或 <code>group/&lt;id&gt;</code>，自动组填 <code>auto/&lt;model&gt;</code>），后端自动解析 Claude Desktop / Claude Code 别名及 4 个档位</small>
+          </div>
+          <div class="rt-target-form">
+            <select id="rt-add-group" class="rt-select" aria-label="选择路由组">
+              <option value="">选择宿主路由组（或在右侧手填）</option>
+            </select>
+            <input type="text" id="rt-add-group-input" class="rt-input" placeholder="组 ID（如 deepseek 或 auto/deepseek-v3）" autocomplete="off">
+            <button type="button" class="quiet" id="rt-btn-add-group">+ 添加路由组</button>
+          </div>
+        </div>
+
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-label">
             <b>按供应商 / 模型定向注入</b>
             <small>直接选择宿主供应商并填写模型（留空表示该供应商全部模型），无需任何宿主补丁即可在官方 Magpie 生效</small>
           </div>
@@ -179,7 +193,7 @@
         </div>
 
         <p class="settings-help">
-          所有定向规则均通过官方 Magpie 原生 <code>middleware.js</code>（<code>onProvider</code>）精确生效，并与 FISH-Dock 路由叠层共享同一份 <code>options.routing</code> 配置。
+          所有定向规则均通过官方 Magpie 原生 <code>hooks.js</code> + <code>middleware.js</code>（<code>onProvider</code>）精确生效：路由组规则自动兼容 <code>group/&lt;id&gt;</code>、<code>auto/&lt;model&gt;</code>、Claude Desktop 别名（基础 + 4 档位）及未来核心 <code>ctx.group</code>，并与 FISH-Dock 路由叠层共享同一份 <code>options.routing</code> 配置。
         </p>
       </section>
 

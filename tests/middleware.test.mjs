@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { createHook } from '../hooks.js'
-import { PENDING_KEY } from '../lib/routing.mjs'
+import { PENDING_KEY, desktopAliasNumber } from '../lib/routing.mjs'
 import * as middleware from '../middleware.js'
 
 const dirs = []
@@ -134,4 +134,60 @@ test('onProvider 兜底剥离残余 PENDING_KEY（即使未先经过 onRequest�
   assert.equal(Object.prototype.hasOwnProperty.call(hitOut, PENDING_KEY), false)
   assert.equal(hitOut.system.length, 2)
   assert.equal(hitOut.system[0].text, '你是 Anima。')
+})
+
+test('Issue #4 端到端：Claude Desktop 别名 mythos-magpie-<n>[1m] 命中 groupId 规则', async () => {
+  const root = workspace()
+  const src = join(root, 'src')
+  mkdirSync(src)
+  writeFileSync(join(src, 'anima.md'), '---\nid: anima\nname: Anima\n---\n你是 Anima。')
+
+  const hook = createHook(root)
+  const groupId = 'marvis-deepseek-4.1-flash-2'
+  const desktopModel = `mythos-magpie-${desktopAliasNumber(`group/${groupId}`)}[1m]`
+
+  // 1) 组内指定成员目标：走 defer -> middleware.onProvider 按成员筛选
+  const memberOpts = {
+    persona: 'anima',
+    imports: [{ op: 'import', path: join(src, 'anima.md'), at: 1 }],
+    refreshAt: 888,
+    routing: {
+      active: true,
+      targets: [{ groupId, providerId: 'trae-cn', model: 'deepseek-v4.1-flash-max' }],
+    },
+  }
+  const body1 = { system: 'You are Claude Code.\nKeep concise.' }
+  const out1 = await hook.onRequest(body1, {
+    protocol: 'anthropic',
+    agent: 'claude',
+    model: desktopModel,
+    options: memberOpts,
+    report: () => {},
+  })
+  assert.ok(out1?.[PENDING_KEY], 'Claude Desktop 别名应进入 defer 而不是 skip')
+  const mwCtx = { protocol: 'anthropic', state: {} }
+  const cleaned = middleware.onRequest(out1, mwCtx)
+  const hit = middleware.onProvider(structuredClone(cleaned), {
+    ...mwCtx,
+    provider: { id: 'trae-cn', name: 'Trae-cn', model: 'deepseek-v4.1-flash-max' },
+  })
+  assert.ok(hit)
+  assert.equal(hit.system[0].text, '你是 Anima。')
+
+  // 2) 整组目标（仅填 groupId）：hooks.onRequest 直接 inject
+  const wholeOpts = {
+    ...memberOpts,
+    routing: { active: true, targets: [{ groupId }] },
+  }
+  const body2 = { system: 'You are Claude Code.\nKeep concise.' }
+  const out2 = await hook.onRequest(body2, {
+    protocol: 'anthropic',
+    agent: 'claude',
+    model: desktopModel,
+    options: wholeOpts,
+    report: () => {},
+  })
+  assert.ok(out2)
+  assert.equal(Object.prototype.hasOwnProperty.call(out2, PENDING_KEY), false)
+  assert.equal(out2.system[0].text, '你是 Anima。')
 })

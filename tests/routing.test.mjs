@@ -241,3 +241,149 @@ test('新增接入 Agent 别名对齐及同厂商多账号同模型严格隔离'
     'browserLogic 同厂商未包裹账号 bob 绝不能误命中',
   )
 })
+
+// Issue #4 回归：Claude Desktop / Claude Code 下，magpie 把组 id 映成 FNV-1a 64 % 1e10 的 10 位别名
+// （基础 + 4 个档位 opus/sonnet/haiku/fable），且 providerScoped 不应把带 groupId 的目标泄露给非组请求。
+function refFnv1a64Mod1e10(input) {
+  const bytes = Buffer.from(String(input), 'utf8')
+  let h = 0xcbf29ce484222325n
+  const prime = 0x100000001b3n
+  const mask = 0xffffffffffffffffn
+  for (const b of bytes) {
+    h ^= BigInt(b)
+    h = (h * prime) & mask
+  }
+  return (h % 10000000000n).toString().padStart(10, '0')
+}
+
+test('Issue #4：Claude Desktop 别名（基础 + 4 档位 + [1m]）按 groupId 命中且与 browserLogic 一致', () => {
+  const groupId = 'marvis-deepseek-4.1-flash-2'
+  const ref = `group/${groupId}`
+  const baseDigits = refFnv1a64Mod1e10(ref)
+  const tierDigits = ['opus', 'sonnet', 'haiku', 'fable'].map((t) => refFnv1a64Mod1e10(`${ref}\0${t}`))
+
+  const memberOptions = {
+    mode: 'replace',
+    routing: {
+      active: true,
+      targets: [
+        {
+          groupId,
+          providerId: 'trae-cn',
+          providerName: 'Trae-cn',
+          model: 'deepseek-v4.1-flash-max',
+        },
+      ],
+    },
+  }
+
+  const aliasModels = [
+    `mythos-magpie-${baseDigits}`,
+    `mythos-magpie-${baseDigits}[1m]`,
+    `anthropic/magpie-${baseDigits}`,
+    `claude-magpie-${baseDigits}`,
+    `magpie-${baseDigits}.anthropic.claude-sonnet-4-6`,
+    ...tierDigits.map((d) => `mythos-magpie-${d}[1m]`),
+  ]
+
+  for (const model of aliasModels) {
+    const a = decideRequest({ options: memberOptions, agent: 'claude', model })
+    const b = browserLogic.decideRequest({ options: memberOptions, agent: 'claude', model })
+    assert.equal(a.action, 'defer', `${model} 应命中组内成员 defer`)
+    assert.equal(a.reason, 'group-member-targets')
+    assert.equal(a.groupId, groupId)
+    assert.deepEqual(
+      { action: a.action, reason: a.reason, groupId: a.groupId, n: a.targets.length },
+      { action: b.action, reason: b.reason, groupId: b.groupId, n: b.targets.length },
+    )
+  }
+
+  // 整组目标（仅填 groupId，无 provider/model 限定）不应被 normTarget 丢弃，且直接 inject
+  const wholeGroupOptions = {
+    mode: 'replace',
+    routing: {
+      active: true,
+      targets: [{ groupId }],
+    },
+  }
+  assert.equal(normalizeRouting(wholeGroupOptions.routing).targets.length, 1, '仅含 groupId 的目标必须保留')
+  assert.equal(browserLogic.normalizeRouting(wholeGroupOptions.routing).targets.length, 1)
+
+  for (const model of [ref, `${ref}[1m]`, `mythos-magpie-${baseDigits}[1m]`, `anthropic/magpie-${tierDigits[1]}`]) {
+    const a = decideRequest({ options: wholeGroupOptions, agent: 'claude', model })
+    const b = browserLogic.decideRequest({ options: wholeGroupOptions, agent: 'claude', model })
+    assert.equal(a.action, 'inject', `整组目标 ${model} 应直接 inject`)
+    assert.equal(a.reason, 'group-wrapped')
+    assert.equal(a.groupId, groupId)
+    assert.deepEqual(
+      { action: a.action, reason: a.reason, groupId: a.groupId },
+      { action: b.action, reason: b.reason, groupId: b.groupId },
+    )
+  }
+})
+
+test('Issue #4：自动组 auto/<model> 与手工组 group/<id> 严格区分，且支持上游 ctx.group', () => {
+  const autoRef = 'auto/deepseek-v3'
+  const autoAlias = `mythos-magpie-${refFnv1a64Mod1e10(autoRef)}[1m]`
+  const manualAlias = `mythos-magpie-${refFnv1a64Mod1e10('group/deepseek-v3')}[1m]`
+
+  assert.equal(extractGroupId('auto/deepseek-v3[1m]'), 'auto/deepseek-v3')
+  assert.equal(browserLogic.extractGroupId('auto/deepseek-v3[1m]'), 'auto/deepseek-v3')
+
+  const autoOptions = {
+    mode: 'replace',
+    routing: { active: true, targets: [{ groupId: autoRef }] },
+  }
+  const hitDirect = decideRequest({ options: autoOptions, agent: 'claude', model: 'auto/deepseek-v3[1m]' })
+  assert.equal(hitDirect.action, 'inject')
+  assert.equal(hitDirect.groupId, autoRef)
+
+  const hitAlias = decideRequest({ options: autoOptions, agent: 'claude', model: autoAlias })
+  assert.equal(hitAlias.action, 'inject')
+  assert.equal(hitAlias.groupId, autoRef)
+
+  const missManual = decideRequest({ options: autoOptions, agent: 'claude', model: manualAlias })
+  assert.equal(missManual.action, 'skip', '手工组别名绝不能误命中同名的 auto/ 自动组')
+
+  // 未来上游核心落地 ctx.group 时，即使 model 是未知别名也应优先按 group 命中
+  const byCtxGroup = decideRequest({
+    options: autoOptions,
+    agent: 'claude',
+    model: 'mythos-magpie-0000000000',
+    group: autoRef,
+  })
+  assert.equal(byCtxGroup.action, 'inject')
+  assert.equal(byCtxGroup.groupId, autoRef)
+  assert.equal(
+    browserLogic.decideRequest({
+      options: autoOptions,
+      agent: 'claude',
+      model: 'mythos-magpie-0000000000',
+      group: autoRef,
+    }).action,
+    'inject',
+  )
+})
+
+test('Issue #4：providerScoped 绝不把带 groupId 的目标泄露给非组直连请求', () => {
+  const options = {
+    mode: 'replace',
+    routing: {
+      active: true,
+      targets: [
+        {
+          groupId: 'deepseek',
+          providerId: 'trae-cn',
+          model: 'deepseek-v4.1-flash-max',
+        },
+      ],
+    },
+  }
+  // 非组直连请求即使 model 同名，也不能命中限定在 groupId='deepseek' 内的规则
+  const a = decideRequest({ options, agent: 'claude', model: 'deepseek-v4.1-flash-max' })
+  const b = browserLogic.decideRequest({ options, agent: 'claude', model: 'deepseek-v4.1-flash-max' })
+  assert.equal(a.action, 'skip')
+  assert.equal(a.reason, 'target-mismatch')
+  assert.equal(b.action, 'skip')
+  assert.equal(b.reason, 'target-mismatch')
+})

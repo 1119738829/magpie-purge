@@ -4,6 +4,89 @@
   var PENDING_KEY = '__magpie_purge_pending__'
   var EFFORT_RE = /\s*\((?:minimal|low|medium|high|xhigh|max)\)\s*$/i
   var ALIAS_RE = /\s*\[[^\]\s]{1,16}\]\s*$/
+  var DESKTOP_TIERS = ['opus', 'sonnet', 'haiku', 'fable']
+  var DESKTOP_ALIAS_PATTERNS = [
+    /^anthropic\/magpie-(\d{10})$/i,
+    /^mythos-magpie-(\d{10})$/i,
+    /^claude-magpie-(\d{10})$/i,
+    /^magpie-(\d{10})\.anthropic\./i,
+  ]
+
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str)
+    var out = []
+    for (var i = 0; i < str.length; i++) {
+      var code = str.charCodeAt(i)
+      if (code < 0x80) {
+        out.push(code)
+      } else if (code < 0x800) {
+        out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+      } else if ((code & 0xfc00) === 0xd800 && i + 1 < str.length) {
+        var next = str.charCodeAt(++i)
+        code = 0x10000 + (((code & 0x3ff) << 10) | (next & 0x3ff))
+        out.push(
+          0xf0 | (code >> 18),
+          0x80 | ((code >> 12) & 0x3f),
+          0x80 | ((code >> 6) & 0x3f),
+          0x80 | (code & 0x3f),
+        )
+      } else {
+        out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+      }
+    }
+    return out
+  }
+
+  function desktopAliasNumber(id) {
+    var bytes = utf8Bytes(String(id == null ? '' : id))
+    var h = BigInt('0xcbf29ce484222325')
+    var prime = BigInt('0x100000001b3')
+    var mask = BigInt('0xffffffffffffffff')
+    var mod = BigInt('10000000000')
+    for (var i = 0; i < bytes.length; i++) {
+      h = h ^ BigInt(bytes[i])
+      h = (h * prime) & mask
+    }
+    var s = (h % mod).toString()
+    while (s.length < 10) s = '0' + s
+    return s
+  }
+
+  function extractDesktopAliasDigits(model) {
+    var s = normalizeModel(model)
+    if (!s) return ''
+    for (var i = 0; i < DESKTOP_ALIAS_PATTERNS.length; i++) {
+      var m = s.match(DESKTOP_ALIAS_PATTERNS[i])
+      if (m) return m[1]
+    }
+    return ''
+  }
+
+  function normalizeGroupId(raw) {
+    var s = normalizeModel(raw)
+    if (!s) return ''
+    var mg = s.match(/^group\/(.+)$/i)
+    if (mg) return normalizeModel(mg[1])
+    var ma = s.match(/^auto\/(.+)$/i)
+    if (ma) return 'auto/' + normalizeModel(ma[1])
+    return s
+  }
+
+  function groupRefOf(groupId) {
+    var g = normalizeGroupId(groupId)
+    if (!g) return ''
+    return /^auto\//i.test(g) ? g : 'group/' + g
+  }
+
+  function groupAliasNumbers(groupId) {
+    var ref = groupRefOf(groupId)
+    if (!ref) return []
+    var out = [desktopAliasNumber(ref)]
+    for (var i = 0; i < DESKTOP_TIERS.length; i++) {
+      out.push(desktopAliasNumber(ref + '\0' + DESKTOP_TIERS[i]))
+    }
+    return out
+  }
 
   var AGENT_ALIASES = {
     claude: ['claude', 'claude-code', 'claudecode', 'claude code'],
@@ -80,7 +163,7 @@
 
   function normTarget(t) {
     if (!t || typeof t !== 'object') return null
-    var groupId = String(t.groupId || '').trim()
+    var groupId = normalizeGroupId(t.groupId || '')
     var providerId = String(t.providerId || '').trim()
     var providerName = String(t.providerName || '').trim()
     var preset = String(t.preset || '').trim()
@@ -89,7 +172,7 @@
     var key =
       String(t.key || '').trim() ||
       [groupId || '*', providerId || providerName || preset || '*', account || '*', model || '*'].join('::')
-    if (!providerId && !providerName && !model && !account) return null
+    if (!groupId && !providerId && !providerName && !preset && !model && !account) return null
     return {
       key: key,
       groupId: groupId,
@@ -132,8 +215,32 @@
 
   function extractGroupId(model) {
     var s = String(model == null ? '' : model).trim()
-    var m = s.match(/^group\/(.+)$/i)
-    return m ? normalizeModel(m[1]) : ''
+    var mg = s.match(/^group\/(.+)$/i)
+    if (mg) return normalizeModel(mg[1])
+    var ma = s.match(/^auto\/(.+)$/i)
+    if (ma) return 'auto/' + normalizeModel(ma[1])
+    return ''
+  }
+
+  function resolveGroupId(model, targets, ctxGroup) {
+    var fromCtx = normalizeGroupId(ctxGroup)
+    if (fromCtx) return fromCtx
+    var direct = extractGroupId(model)
+    if (direct) return direct
+    var digits = extractDesktopAliasDigits(model)
+    if (!digits || !Array.isArray(targets) || !targets.length) return ''
+    for (var i = 0; i < targets.length; i++) {
+      var t = targets[i]
+      if (!t || !t.groupId) continue
+      if (groupAliasNumbers(t.groupId).indexOf(digits) >= 0) {
+        return normalizeGroupId(t.groupId)
+      }
+    }
+    return ''
+  }
+
+  function isWholeGroupTarget(t) {
+    return Boolean(t && t.groupId && !t.providerId && !t.providerName && !t.preset && !t.account && !t.model)
   }
 
   function modelMatches(providerModel, targetModel) {
@@ -188,6 +295,7 @@
     var routing = normalizeRouting(options.routing, options.agents)
     var reqAgent = String(params.agent || '').trim()
     var reqModel = String(params.model || '').trim()
+    var reqGroup = String(params.group || '').trim()
 
     if (!routing.active) {
       if (routing.legacyAgents.length > 0 && !routing.legacyAgents.some(function (a) { return sameAgent(a, reqAgent) })) {
@@ -208,13 +316,19 @@
       return { action: 'skip', reason: 'no-wrapped-node', targets: [] }
     }
 
-    var groupId = extractGroupId(reqModel)
+    var groupId = resolveGroupId(reqModel, routing.targets, reqGroup)
     if (groupId) {
       var groupTargets = routing.targets.filter(function (t) {
         return !t.groupId || t.groupId.toLowerCase() === groupId.toLowerCase()
       })
       if (!groupTargets.length) {
         return { action: 'skip', reason: 'group-not-wrapped', targets: [] }
+      }
+      var wholeGroupTargets = groupTargets.filter(function (t) {
+        return isWholeGroupTarget(t) && t.groupId.toLowerCase() === groupId.toLowerCase()
+      })
+      if (wholeGroupTargets.length > 0) {
+        return { action: 'inject', reason: 'group-wrapped', groupId: groupId, targets: wholeGroupTargets }
       }
       return { action: 'defer', reason: 'group-member-targets', groupId: groupId, targets: groupTargets }
     }
@@ -234,7 +348,7 @@
     }
 
     var providerScoped = routing.targets.filter(function (t) {
-      return !t.groupId || modelMatches(reqModel, t.model)
+      return !t.groupId && (Boolean(t.providerId || t.providerName || t.preset || t.account) || modelMatches(reqModel, t.model))
     })
     if (providerScoped.length > 0) {
       return { action: 'defer', reason: 'provider-check', targets: providerScoped }
@@ -249,7 +363,13 @@
     agentKeys: agentKeys,
     sameAgent: sameAgent,
     normalizeRouting: normalizeRouting,
+    normalizeGroupId: normalizeGroupId,
+    groupRefOf: groupRefOf,
+    desktopAliasNumber: desktopAliasNumber,
+    extractDesktopAliasDigits: extractDesktopAliasDigits,
+    groupAliasNumbers: groupAliasNumbers,
     extractGroupId: extractGroupId,
+    resolveGroupId: resolveGroupId,
     matchProviderTarget: matchProviderTarget,
     decideRequest: decideRequest,
   }
